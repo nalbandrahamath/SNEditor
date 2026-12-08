@@ -1,0 +1,107 @@
+# Builds SN Editor for macOS (Apple Silicon + Intel) and Windows (x64 + Arm64).
+# Runs on every push to main and on pull requests (installers kept as workflow artifacts),
+# and publishes a GitHub Release when you push a version tag such as v0.2.0.
+# Installed copies check that repository's latest release for updates, so keep releases public
+# (or the repository public): the app has no GitHub token.
+#
+# Optional signing secrets (builds are unsigned without them):
+#   macOS:   MAC_CERT_P12_BASE64, MAC_CERT_PASSWORD   (Developer ID Application certificate)
+#            APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID   (notarization)
+#   Windows: WIN_CERT_P12_BASE64, WIN_CERT_PASSWORD   (code signing certificate)
+name: Build & release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: --mac
+          - os: windows-latest
+            target: --win
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      # Only hand signing settings to electron-builder when the secrets exist.
+      - name: Configure code signing
+        shell: bash
+        env:
+          MAC_CERT: ${{ secrets.MAC_CERT_P12_BASE64 }}
+          MAC_PASS: ${{ secrets.MAC_CERT_PASSWORD }}
+          WIN_CERT: ${{ secrets.WIN_CERT_P12_BASE64 }}
+          WIN_PASS: ${{ secrets.WIN_CERT_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PW: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [[ "$RUNNER_OS" == "macOS" && -n "$MAC_CERT" ]]; then
+            echo "CSC_LINK=$MAC_CERT" >> "$GITHUB_ENV"
+            echo "CSC_KEY_PASSWORD=$MAC_PASS" >> "$GITHUB_ENV"
+            if [[ -n "$APPLE_ID" ]]; then
+              echo "APPLE_ID=$APPLE_ID" >> "$GITHUB_ENV"
+              echo "APPLE_APP_SPECIFIC_PASSWORD=$APPLE_PW" >> "$GITHUB_ENV"
+              echo "APPLE_TEAM_ID=$APPLE_TEAM" >> "$GITHUB_ENV"
+            fi
+          elif [[ "$RUNNER_OS" == "Windows" && -n "$WIN_CERT" ]]; then
+            echo "CSC_LINK=$WIN_CERT" >> "$GITHUB_ENV"
+            echo "CSC_KEY_PASSWORD=$WIN_PASS" >> "$GITHUB_ENV"
+          else
+            echo "CSC_IDENTITY_AUTO_DISCOVERY=false" >> "$GITHUB_ENV"
+            echo "No signing certificate: building unsigned."
+          fi
+
+      # The publish settings make electron-builder write the update files (latest.yml,
+      # latest-mac.yml) and bake this repository into the app, so installed copies find new releases.
+      - name: Build installers
+        shell: bash
+        run: >
+          npx electron-builder ${{ matrix.target }} --publish never
+          -c.publish.provider=github
+          -c.publish.owner=${{ github.repository_owner }}
+          -c.publish.repo=${{ github.event.repository.name }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sn-editor-${{ runner.os }}
+          if-no-files-found: error
+          path: |
+            dist/*.dmg
+            dist/*.zip
+            dist/*.exe
+            dist/*.blockmap
+            dist/latest*.yml
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: out/*
+          body_path: INSTALL.md          # install steps on the release page, followed by the change list
+          generate_release_notes: true

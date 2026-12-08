@@ -1,0 +1,105 @@
+{
+  "name": "servicenow-editor",
+  "productName": "SN Editor",
+  "version": "0.1.0",
+  "description": "Standalone desktop editor for ServiceNow scripts",
+  "author": "SN Editor",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "icon": "node scripts/make-icon.js",
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder",
+    "dist:mac": "electron-builder --mac zip --arm64 --x64 && node scripts/make-dmg.js",
+    "dmg": "node scripts/make-dmg.js",
+    "dist:win": "electron-builder --win",
+    "dist:all": "npm run dist:mac && npm run dist:win"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0",
+    "electron-updater": "^6.8.11",
+    "monaco-editor": "^0.52.2"
+  },
+  "devDependencies": {
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.sneditor.desktop",
+    "productName": "SN Editor",
+    "copyright": "Copyright © 2026 SN Editor",
+    "artifactName": "SN-Editor-${version}-${os}-${arch}.${ext}",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "lib/**",
+      "src/**",
+      "build/icon.png",
+      "package.json",
+      "!node_modules/monaco-editor/{esm,dev,min-maps}/**",
+      "!node_modules/monaco-editor/*.md"
+    ],
+    "asar": true,
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "icon": "build/icon.png",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false
+    },
+    "dmg": {
+      "title": "${productName} ${version}"
+    },
+    "win": {
+      "icon": "build/icon.png",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "SN Editor",
+      "artifactName": "SN-Editor-${version}-win-${arch}-setup.${ext}"
+    },
+    "portable": {
+      "artifactName": "SN-Editor-${version}-win-${arch}-portable.${ext}"
+    },
+    "afterPack": "scripts/adhoc-sign.js"
+  }
+}

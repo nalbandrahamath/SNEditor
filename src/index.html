@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; worker-src 'self' blob:; connect-src 'self'" />
+  <title>SN Editor</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header id="titlebar">
+    <div class="brand"><span class="mark" aria-hidden="true"></span><span>SN <b>Editor</b></span></div>
+    <nav id="nav" aria-label="Views">
+      <button data-view="explorer" class="active" title="Library (⇧⌘E)"><i class="codicon codicon-library"></i><span>Library</span></button>
+      <button data-view="search" title="Find in scripts (⇧⌘F)"><i class="codicon codicon-search"></i><span>Find</span></button>
+      <button id="act-bg" title="Script runner (⇧⌘B)"><i class="codicon codicon-play-circle"></i><span>Run</span></button>
+      <button id="act-api" title="API explorer (⇧⌘A)"><i class="codicon codicon-globe"></i><span>API</span></button>
+      <button id="act-health" title="Instance health (⇧⌘M)"><i class="codicon codicon-pulse"></i><span>Health</span></button>
+      <button data-view="changes" title="Update sets and folder sync (⇧⌘G)"><i class="codicon codicon-git-pull-request"></i><span>Changes</span></button>
+      <button data-view="connections" title="Instances"><i class="codicon codicon-server-environment"></i><span>Instances</span></button>
+    </nav>
+    <button id="act-ai" class="ai-toggle" title="Assistant (⌘I)"><i class="codicon codicon-sparkle"></i><span>Assistant</span></button>
+    <button id="cmdbar" title="Go to record (⌘P)"><i class="codicon codicon-search"></i><span>Jump to a record…</span><kbd>⌘P</kbd></button>
+    <span class="spacer"></span>
+    <button id="sb-conn" class="conn-chip"><span class="dot"></span><span>Not connected</span></button>
+  </header>
+
+  <div id="main">
+    <aside id="sidebar">
+      <!-- Explorer -->
+      <section class="view active" data-view="explorer">
+        <div class="view-header">
+          <span>Library</span>
+          <span class="actions">
+            <button id="btn-new-record" title="New record (⌘N)"><i class="codicon codicon-new-file"></i></button>
+            <button id="btn-quickopen" title="Go to record (⌘P)"><i class="codicon codicon-go-to-file"></i></button>
+            <button id="btn-refresh" title="Refresh"><i class="codicon codicon-refresh"></i></button>
+            <button id="btn-collapse" title="Collapse all"><i class="codicon codicon-collapse-all"></i></button>
+          </span>
+        </div>
+        <div class="view-controls">
+          <select id="scope-select" title="Application scope"><option value="">All scopes</option></select>
+          <input id="tree-filter" type="search" placeholder="Filter loaded records" spellcheck="false" />
+        </div>
+        <div id="tree" class="scroll" role="tree"></div>
+      </section>
+
+      <!-- Search -->
+      <section class="view" data-view="search">
+        <div class="view-header"><span>Find in scripts</span></div>
+        <div class="view-controls">
+          <form id="search-form">
+            <input id="search-input" type="search" placeholder="Search script contents (Enter)" spellcheck="false" />
+          </form>
+          <details id="search-tables">
+            <summary>Tables to search</summary>
+            <div id="search-table-list"></div>
+          </details>
+          <div id="search-summary" class="muted"></div>
+        </div>
+        <div id="search-results" class="scroll"></div>
+      </section>
+
+      <!-- Changes: update sets + folder sync -->
+      <section class="view" data-view="changes">
+        <div class="view-header"><span>Changes</span>
+          <span class="actions"><button id="btn-changes-refresh" title="Refresh"><i class="codicon codicon-refresh"></i></button></span>
+        </div>
+        <div class="scroll changes-body">
+          <div class="card">
+            <div class="card-title"><i class="codicon codicon-versions"></i> Update set</div>
+            <p class="muted small">Saves from SN Editor are captured in your current update set, like saves in the browser.</p>
+            <select id="us-select" title="Current update set"></select>
+            <div class="row">
+              <button id="us-new" class="soft"><i class="codicon codicon-add"></i> New</button>
+              <button id="us-open" class="soft" title="Open the update set in the browser"><i class="codicon codicon-link-external"></i> Open</button>
+            </div>
+            <form id="us-new-form" hidden>
+              <input name="name" placeholder="Update set name, e.g. STRY0012 Priority fixes" required spellcheck="false" />
+              <div class="row"><button type="submit" class="primary">Create &amp; use</button><button type="button" id="us-new-cancel" class="soft">Cancel</button></div>
+            </form>
+            <p id="us-error" class="error small"></p>
+            <div class="sub-title">In this update set <span id="us-count" class="muted"></span></div>
+            <div id="us-contents"></div>
+          </div>
+          <div class="card">
+            <div class="card-title"><i class="codicon codicon-folder-opened"></i> Folder sync</div>
+            <p class="muted small">Pull scripts into a folder (to use Git or another editor), then push your edits back. Pulls use the scope picked in the Library.</p>
+            <div id="sync-folder" class="sync-folder muted small"></div>
+            <div class="row wrap">
+              <button id="sync-choose" class="soft"><i class="codicon codicon-folder"></i> Choose folder</button>
+              <button id="sync-pull" class="soft"><i class="codicon codicon-repo-pull"></i> Pull</button>
+              <button id="sync-push" class="primary"><i class="codicon codicon-repo-push"></i> Push</button>
+              <button id="sync-reveal" class="soft icon-only" title="Show folder"><i class="codicon codicon-link-external"></i></button>
+            </div>
+            <div class="sub-title">Local changes <span id="sync-count" class="muted"></span></div>
+            <div id="sync-changes"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Connections -->
+      <section class="view" data-view="connections">
+        <div class="view-header"><span>Instances</span>
+          <span class="actions"><button id="btn-new-profile" title="Add instance"><i class="codicon codicon-add"></i></button></span>
+        </div>
+        <div id="profile-list" class="scroll"></div>
+        <form id="profile-form" hidden>
+          <h3 id="profile-form-title">Add instance</h3>
+          <input type="hidden" name="id" />
+          <label>Name <input name="name" placeholder="Dev" /></label>
+          <label>Instance <input name="instance" placeholder="dev12345 or https://acme.service-now.com" required spellcheck="false" /></label>
+          <label>Username <input name="username" required autocomplete="off" spellcheck="false" /></label>
+          <label>Password <input name="password" type="password" autocomplete="off" /></label>
+          <p class="muted small" id="profile-pw-hint">Stored encrypted with your system's secure storage.</p>
+          <div class="row">
+            <button type="submit" class="primary">Test &amp; save</button>
+            <button type="button" id="btn-cancel-profile">Cancel</button>
+          </div>
+          <p id="profile-error" class="error"></p>
+        </form>
+      </section>
+    </aside>
+    <div id="sash" title="Drag to resize"></div>
+
+    <section id="editor-area">
+      <div id="tabbar">
+        <div id="tabs" role="tablist"></div>
+        <div id="editor-actions"></div>
+      </div>
+      <div id="breadcrumbs"></div>
+      <div id="editor-host">
+        <div id="editor"></div>
+        <div id="health" class="page" hidden></div>
+        <div id="welcome">
+          <div class="hero-mark" aria-hidden="true"></div>
+          <h1>SN <b>Editor</b></h1>
+          <p class="muted">Write, run and ship ServiceNow scripts.</p>
+          <dl>
+            <dt>Go to record</dt><dd><kbd>⌘</kbd><kbd>P</kbd></dd>
+            <dt>Save to instance</dt><dd><kbd>⌘</kbd><kbd>S</kbd></dd>
+            <dt>Search scripts</dt><dd><kbd>⇧</kbd><kbd>⌘</kbd><kbd>F</kbd></dd>
+            <dt>Script runner</dt><dd><kbd>⇧</kbd><kbd>⌘</kbd><kbd>B</kbd></dd>
+            <dt>Run script</dt><dd><kbd>⌘</kbd><kbd>Enter</kbd></dd>
+            <dt>Toggle console</dt><dd><kbd>⌘</kbd><kbd>J</kbd></dd>
+            <dt>Review with Claude</dt><dd><kbd>⇧</kbd><kbd>⌘</kbd><kbd>R</kbd></dd>
+            <dt>AI assistant</dt><dd><kbd>⌘</kbd><kbd>I</kbd></dd>
+          </dl>
+          <p id="welcome-connect" class="muted"></p>
+        </div>
+      </div>
+      <div id="panel" hidden>
+        <div class="panel-header">
+          <span class="panel-tabs" role="tablist">
+            <button data-ptab="output" class="active" role="tab">Console</button>
+            <button data-ptab="advice" role="tab">Advice <span id="advice-count" class="count-pill"></span></button>
+            <button data-ptab="logs" role="tab">Logs <span id="logs-live" class="live-dot" hidden></span></button>
+          </span>
+          <span class="actions">
+            <label id="ai-advice-toggle" class="switch" title="Ask Claude for a review a few seconds after you stop typing (uses your Claude API account)" hidden>
+              <input type="checkbox" id="ai-advice-auto" /> <span>Claude while typing</span>
+            </label>
+            <button id="btn-ai-review" class="pill-btn" title="Review this script with Claude (⇧⌘R)" hidden><i class="codicon codicon-sparkle"></i> Review with Claude</button>
+            <button id="btn-clear-output" title="Clear"><i class="codicon codicon-clear-all"></i></button>
+            <button id="btn-close-panel" title="Close (⌘J)"><i class="codicon codicon-close"></i></button>
+          </span>
+        </div>
+        <div id="output" class="scroll"></div>
+        <div id="advice" class="scroll" hidden></div>
+        <div id="logs-wrap" hidden>
+          <div class="logs-bar">
+            <select id="logs-level" title="Levels">
+              <option value="">All levels</option>
+              <option value="1,2">Warnings &amp; errors</option>
+              <option value="2">Errors</option>
+            </select>
+            <input id="logs-text" type="search" placeholder="Message contains…" spellcheck="false" />
+            <input id="logs-source" type="search" placeholder="Source…" spellcheck="false" />
+            <label class="switch"><input type="checkbox" id="logs-mine" /> <span>Only mine</span></label>
+            <span class="spacer"></span>
+            <span id="logs-status" class="muted small"></span>
+            <button id="logs-toggle" class="soft" title="Pause or resume live updates"><i class="codicon codicon-debug-pause"></i> Pause</button>
+            <button id="logs-clear" class="soft icon-only" title="Clear"><i class="codicon codicon-clear-all"></i></button>
+          </div>
+          <div id="logs" class="scroll"></div>
+        </div>
+      </div>
+    </section>
+
+    <aside id="assistant" hidden>
+      <div class="ai-header">
+        <span class="ai-title"><i class="codicon codicon-sparkle"></i> Assistant</span>
+        <span class="actions">
+          <button id="ai-new" title="New chat"><i class="codicon codicon-add"></i></button>
+          <button id="ai-gear" title="Assistant settings"><i class="codicon codicon-gear"></i></button>
+          <button id="ai-close" title="Close (⌘I)"><i class="codicon codicon-close"></i></button>
+        </span>
+      </div>
+      <form id="ai-settings" hidden>
+        <h3>Claude credentials</h3>
+        <p class="muted small" id="ai-key-status"></p>
+        <label>Anthropic API key <input name="key" type="password" autocomplete="off" placeholder="sk-ant-…" spellcheck="false" /></label>
+        <div class="row">
+          <button type="submit" class="primary">Save key</button>
+          <button type="button" id="ai-key-remove">Remove key</button>
+          <button type="button" id="ai-settings-close">Done</button>
+        </div>
+        <p class="muted small">No key? If you've run <code>ant auth login</code> on this computer, the assistant uses that sign-in. The key is encrypted with your system's secure storage.</p>
+      </form>
+      <div id="chat" class="scroll" aria-live="polite">
+        <div id="ai-empty">
+          <div class="ai-orb" aria-hidden="true"></div>
+          <h2>Ask about your scripts</h2>
+          <p class="muted">The assistant reads, searches and edits scripts on your instance. Edits stay unsaved until you press ⌘S, and every background script waits for your OK.</p>
+          <div id="ai-suggestions"></div>
+        </div>
+      </div>
+      <form id="ai-form">
+        <textarea id="ai-input" rows="3" placeholder="Ask, or describe a change… (Enter to send, ⇧Enter for a new line)" spellcheck="false"></textarea>
+        <div class="ai-form-row">
+          <span class="muted small" id="ai-meta"></span>
+          <button type="submit" id="ai-send" class="primary"><i class="codicon codicon-send"></i> Send</button>
+        </div>
+      </form>
+    </aside>
+  </div>
+
+  <div id="diff-modal" hidden>
+    <div class="diff-box">
+      <div class="diff-head">
+        <span id="diff-title"></span>
+        <span class="row">
+          <button id="diff-revert">Revert change</button>
+          <button id="diff-keep" class="primary">Keep</button>
+        </span>
+      </div>
+      <div id="diff-editor"></div>
+    </div>
+  </div>
+
+  <footer id="statusbar">
+    <span id="title-text" class="sb-item"></span>
+    <span id="sb-scope" class="sb-item"></span>
+    <span id="sb-advice" class="sb-item clickable" title="Best-practice advice for this script" hidden></span>
+    <span id="sb-updateset" class="sb-item clickable" title="Current update set: saves are captured here" hidden></span>
+    <span id="sb-msg" class="sb-item"></span>
+    <span class="spacer"></span>
+    <span id="sb-pos" class="sb-item"></span>
+    <span id="sb-lang" class="sb-item"></span>
+    <span id="sb-update" class="sb-item clickable" hidden></span>
+  </footer>
+
+  <div id="compare-modal" class="modal" hidden>
+    <div class="modal-box cmp-box">
+      <div class="modal-head">
+        <span id="cmp-title"></span>
+        <span class="row" id="cmp-actions"></span>
+      </div>
+      <div class="cmp-body">
+        <div id="cmp-sources" class="scroll"></div>
+        <div class="cmp-main">
+          <div id="cmp-labels"><span id="cmp-left"></span><span id="cmp-right"></span></div>
+          <div id="cmp-editor"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="new-modal" class="modal" hidden>
+    <form id="new-form" class="modal-box new-box">
+      <div class="modal-head"><span>New record</span><button type="button" class="icon-only soft" id="new-close" title="Close"><i class="codicon codicon-close"></i></button></div>
+      <div class="new-fields">
+        <label>Type <select name="table" id="new-table"></select></label>
+        <label>Name <input name="name" required spellcheck="false" autocomplete="off" /></label>
+        <label data-need="targetTable">Table <input name="targetTable" placeholder="incident" spellcheck="false" autocomplete="off" /></label>
+        <label data-need="when">When <select name="when"></select></label>
+        <label data-need="clientType">Type of client script <select name="clientType"></select></label>
+        <label data-need="fieldName">Field <input name="fieldName" placeholder="Field to watch, e.g. caller_id" spellcheck="false" autocomplete="off" /></label>
+        <label data-need="clientCallable" class="check"><input type="checkbox" name="clientCallable" /> Callable from the browser (GlideAjax)</label>
+        <p class="muted small" id="new-where"></p>
+        <p class="error small" id="new-error"></p>
+      </div>
+      <div class="modal-foot"><button type="button" class="soft" id="new-cancel">Cancel</button><button type="submit" class="primary">Create</button></div>
+    </form>
+  </div>
+
+  <div id="quickopen" hidden>
+    <div class="qo-box">
+      <input id="qo-input" placeholder="Type a record name (searches all script tables)" spellcheck="false" />
+      <ul id="qo-list"></ul>
+    </div>
+  </div>
+
+  <script src="../node_modules/monaco-editor/min/vs/loader.js"></script>
+  <script src="sn-types.js"></script>
+  <script src="renderer.js"></script>
+  <script src="assistant.js"></script>
+  <script src="advisor-rules.js"></script>
+  <script src="advisor.js"></script>
+  <script src="devtools.js"></script>
+  <script src="monitor.js"></script>
+  <script src="updates.js"></script>
+</body>
+</html>
