@@ -35,11 +35,20 @@ async function refreshAiMeta() {
 
 // ---------- context sent with each message ----------
 function editorContext() {
-  if (!state.conn) return 'Not connected to an instance.';
-  const scope = state.conn.scopes.find((s) => s.sys_id === state.scope);
-  const lines = [`Instance: ${state.conn.instance} (user ${state.conn.user})`, `Application (Studio): ${state.scope === '' ? 'all applications' : scope ? `${scope.name} (${scope.scope})` : 'Global'}`];
+  const lines = [];
+  if (state.conn) {
+    const scope = state.conn.scopes.find((s) => s.sys_id === state.scope);
+    lines.push(`Instance: ${state.conn.instance} (user ${state.conn.user})${state.conn.envState?.env ? `, environment ${state.conn.envState.env}${state.conn.envState.readOnly ? ' (read-only)' : ''}` : ''}`,
+      `Application (Studio): ${state.scope === '' ? 'all applications' : scope ? `${scope.name} (${scope.scope})` : 'Global'}`);
+  } else lines.push('Not connected to an instance.');
+  if (typeof sdkState !== 'undefined' && sdkState.project) {
+    const p = sdkState.project;
+    lines.push(`ServiceNow SDK project open: ${p.name} (scope ${p.scope}, @servicenow/sdk ${p.sdkInstalled || p.sdkVersion || 'unknown'}${p.depsInstalled ? '' : ', dependencies not installed'}) at ${p.dir}`);
+  }
   const t = state.active;
-  if (t?.kind === 'record') {
+  if (t?.kind === 'local') {
+    lines.push(`Active tab: SDK project file ${t.path} (${t.model.getLanguageId()}, ${t.model.getLineCount()} lines${isDirty(t) ? ', has unsaved changes' : ''}) — read it with sdk_read_file`);
+  } else if (t?.kind === 'record') {
     lines.push(`Active tab: ${cfgOf(t.table)?.label || t.table} "${t.name}" — table ${t.table}, sys_id ${t.sysId}, field ${t.field}, ${t.model.getLineCount()} lines${isDirty(t) ? ', has unsaved changes' : ''}`);
   } else if (t?.kind === 'bg') lines.push(`Active tab: Script Runner (background script scratchpad, ${t.model.getLineCount()} lines)`);
   else if (t?.kind === 'form') lines.push(`Active tab: ${typeLabel(t.table)} form "${t.name}" — table ${t.table}, sys_id ${t.sysId} (read its fields with query_records)`);
@@ -89,7 +98,10 @@ const rendererTools = {
     return {
       instance: state.conn?.instance || null,
       scope: state.conn?.scopes.find((s) => s.sys_id === state.scope)?.scope || 'global',
-      active: t?.model ? {
+      active: t?.kind === 'local' ? {
+        kind: 'sdk_project_file', path: t.path, language: t.model.getLanguageId(), unsaved_changes: isDirty(t), content: t.model.getValue(),
+        selection: sel && !sel.isEmpty() ? { start_line: sel.startLineNumber, end_line: sel.endLineNumber, text: t.model.getValueInRange(sel) } : null,
+      } : t?.model ? {
         kind: t.kind === 'bg' ? 'script_runner' : 'record',
         table: t.table, sys_id: t.sysId, field: t.field, name: t.name,
         language: t.model.getLanguageId(),
@@ -309,6 +321,7 @@ sn.agent.onEvent((ev) => {
     }
     case 'refresh':
       if (ev.what === 'update_sets' && typeof loadUpdateSets === 'function') loadUpdateSets();
+      if (ev.what === 'sdk_files' && typeof sdkRefreshFiles === 'function') sdkRefreshFiles();
       break;
     case 'script_output':
       appendOutput(`Assistant ran a background script (${(ev.ms / 1000).toFixed(1)}s)`, ev.output);
@@ -338,7 +351,8 @@ function setBusy(busy) {
 async function sendToAssistant(text) {
   text = text.trim();
   if (!text || ai.busy) return;
-  if (!state.conn) { toggleAssistant(true); currentBody().append(el('div', { class: 'ai-error' }, 'Connect to an instance first (Instances in the top bar).')); ai.current = null; return; }
+  const hasProject = typeof sdkState !== 'undefined' && !!sdkState.project;
+  if (!state.conn && !hasProject) { toggleAssistant(true); currentBody().append(el('div', { class: 'ai-error' }, 'Connect to an instance (Instances in the top bar) or open a ServiceNow SDK project first.')); ai.current = null; return; }
   toggleAssistant(true);
   $('#ai-input').value = '';
   addUserMessage(text);

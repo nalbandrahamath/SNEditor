@@ -108,6 +108,65 @@ Works like ServiceNow Studio, around one application at a time.
 - **AI assistant** (**⌘I**, or right-click › *Ask Assistant About Selection*): a chat panel powered by Claude Opus 5.5. It can read your open tab, search and read scripts, query any table (read-only, 50 rows max), open records, and edit scripts. Its edits arrive as **unsaved** changes you can review in a side-by-side diff or undo; nothing reaches the instance until you press ⌘S. It can also write and run background scripts, but each run shows the script and waits for you to click **Run script**. It also uses the developer tools: it reads the system log to debug errors, checks your update sets, looks at version history and compares scripts with your other saved instances, and calls REST APIs (GET only, unless you approve). Switching or creating an update set, creating a record, and any non-GET API call each show an approval card first.
 - **Multiple instances**: saved connection profiles. Passwords are encrypted with the system's secure storage (Keychain on macOS, DPAPI on Windows) and never leave the main process.
 
+### ServiceNow SDK projects (Fluent)
+
+The **SDK** view (**⇧⌘K**) works with [ServiceNow SDK](https://docs.servicenow.com/csh?topicname=servicenow-sdk-landing.html) projects, which are applications written as source code (`now.config.json`, Fluent `*.now.ts` files).
+
+- **Open project…** opens an existing project folder. **New project…** runs `now-sdk init` with an application name, package name, scope and template. **Convert an application…** turns a scoped app on the connected instance into SDK source (`init --from`).
+- The file tree opens files in editor tabs, with TypeScript/JavaScript highlighting and syntax checks. **⌘S** saves to disk, and saving refuses to overwrite a file that another program changed unless you confirm.
+- Command buttons:
+  - **Build** runs `now-sdk build`. Errors with a file and line become squiggles in the open file.
+  - **Deploy** runs `now-sdk install`.
+  - **Types** runs `now-sdk dependencies`.
+  - **Transform** runs `now-sdk transform`, either for named tables or the whole app.
+  - **Pack** zips the built app.
+  - **CI check** runs `build --frozenKeys`, which fails when `keys.ts` is out of date.
+  - **npm install** appears when the project's dependencies are missing.
+- Output streams into the Console, and a running command can be stopped.
+- **Instance**: by default the SDK signs in as the instance SN Editor is connected to. The saved credentials go only into the SDK process's environment, using the SDK's non-interactive CI mode; nothing is written to disk. You can choose **SDK default credential** to use `now-sdk auth` aliases instead.
+- Deploy and Transform ask first. Deploy is blocked on a read-only (Production) connection.
+- The project's own `@servicenow/sdk` is used when it's installed; otherwise the app runs `npx @servicenow/sdk`. Node.js 20+ must be installed.
+
+### AI in the editor
+
+- **Assistant + SDK**: when a project is open, the assistant can:
+  - list and read project files;
+  - look up Fluent documentation (`now-sdk explain`) before writing Fluent code;
+  - write files as unsaved edits you review and save;
+  - run builds and fix what they report.
+
+  Deploy and transform wait for your approval in the chat. The assistant won't remove metadata definitions or edit `keys.ts` without asking.
+- **Right-click AI actions** in any editor tab:
+  - *AI: Explain*
+  - *AI: Fix or Improve*
+  - *AI: Security Review*
+  - *AI: Add Documentation*
+  - *AI: Generate Tests* (ATF)
+  - *AI: Convert to Fluent (SDK)*, which turns an instance script into source in the open project.
+- **Inline completions**: ghost text from Claude Haiku as you type; **Tab** accepts. It's off by default; turn it on in the assistant's settings (gear). **⌥\\** asks for a completion on demand. Only the code around the cursor is sent.
+
+### Enterprise controls
+
+- **Environments**: tag each saved instance as Development, Test or Production (in its connection form). A coloured badge in the title bar shows the environment. **Production is read-only**: saves, new records, background scripts, non-GET API calls, folder push and SDK deploys are all blocked, for you and for the assistant. Click the badge to unlock for the current session. The unlock asks first and is recorded in the audit log.
+- **Audit log** (**⇧⌘L**): every change made to an instance or project is appended to a monthly JSON-lines file in the app's data folder (`audit/audit-YYYY-MM.jsonl`). That covers saves, creates, scripts, REST calls, pushes, update-set switches, unlocks, SDK deploys, transforms and project file saves. Each entry records the instance user, the OS user, the machine and whether the assistant asked for it. Blocked attempts are logged too. The Audit log tab lists and filters entries and opens the folder.
+- **Organization policy**: IT can deploy a read-only `policy.json`. The app looks for it at `/Library/Application Support/SN Editor/policy.json` (macOS), `%ProgramData%\SN Editor\policy.json` (Windows), `/etc/sn-editor/policy.json` (Linux), or the path in `SNE_POLICY`:
+
+  ```json
+  {
+    "ai": { "enabled": true, "inlineCompletions": false, "backgroundScripts": false },
+    "protectedInstances": ["acmeprod.service-now.com", "*prod*.service-now.com"],
+    "requireUpdateSet": true,
+    "allowProductionUnlock": false,
+    "auditDir": "/Volumes/shared/sn-editor-audit"
+  }
+  ```
+
+  The settings mean:
+  - **Protected instances** are always read-only and can't be unlocked.
+  - **`requireUpdateSet`** blocks saves while *Default* is the current update set.
+  - **`ai.backgroundScripts: false`** stops the assistant from running scripts.
+  - **`ai.enabled: false`** turns off every AI feature.
+
 ### Developer tools
 
 - **New record**: now part of **Create application file** (**⌘N**). It creates a Script Include, Business Rule, Client Script, UI Action, UI Policy, UI Script, Fix Script, Scheduled Job, Mail Script, UI Page or widget from a starter template, then opens it. The dialog asks only what that type needs (the table it runs on, *when* for business rules, the client script type and field). Script Includes can be made callable from the browser (GlideAjax). Scheduled jobs are created inactive.
@@ -156,6 +215,9 @@ The model is `claude-opus-5-5` with adaptive thinking at `high` effort, set in `
 | `lib/sync.js` | Folder sync: pull, push and change detection |
 | `lib/monitor.js` | Instance health snapshot: response times, queues, nodes, xmlstats, slow queries |
 | `src/monitor.js` | The Health dashboard |
+| `lib/sdk.js`, `src/sdk.js` | ServiceNow SDK projects: files, now-sdk commands, the SDK view |
+| `lib/policy.js`, `lib/audit.js`, `src/enterprise.js` | Organization policy, environment protection, audit log |
+| `lib/complete.js`, `src/ai-editor.js` | Inline AI completions and right-click AI actions |
 | `src/devtools.js` | Logs, Changes view (update sets, folder sync), New record, History & compare, API explorer |
 | `build/icon.png`, `scripts/make-icon.js` | App icon and the script that draws it |
 | `scripts/adhoc-sign.js` | Packaging hook: ad-hoc signs unsigned macOS builds |
@@ -166,6 +228,8 @@ The model is `claude-opus-5-5` with adaptive thinking at `high` effort, set in `
 
 ## Limits
 
+- SDK commands that prompt for input (for example `now-sdk auth --add`) can't run inside the app. Run them in a terminal.
+- Fluent files are checked for syntax only in the editor; `now-sdk build` does the full type check.
 - Uses basic auth. Instances that enforce SSO-only login will need OAuth, which isn't built yet.
 - There's no official REST API for background scripts, so they drive the same form as *System Definition › Scripts - Background*.
 - In Global, the explorer loads up to 1000 files per type, and a scoped application shows up to 5000 files. Use **⌘P** on large instances.

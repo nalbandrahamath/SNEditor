@@ -726,3 +726,77 @@ textarea.mono { font: 12px/1.5 ui-monospace, "SF Mono", Menlo, "Cascadia Code", 
 .wa-name { font-size: 16px; font-weight: 600; }
 .wa-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .wa-actions button.primary { padding: 6px 14px; border-radius: 999px; font-weight: 600; font-size: 12px; display: inline-flex; align-items: center; gap: 6px; }
+
+/* ---------- ServiceNow SDK workspace ---------- */
+#sdk-body { flex: 1; min-height: 0; padding: 0 8px 16px; }
+.sdk-empty { margin: 8px 6px 14px; padding: 18px 16px; background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--radius); text-align: center; }
+.sdk-empty h3 { margin: 6px 0 4px; font-size: 14px; }
+.sdk-empty p { margin: 0 0 14px; font-size: 12px; line-height: 1.5; }
+.sdk-empty-icon { width: 40px; height: 40px; margin: 0 auto; border-radius: 12px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); }
+.sdk-empty-icon .codicon { font-size: 20px; }
+.sdk-empty .col { display: flex; flex-direction: column; gap: 6px; }
+.sdk-empty .col button { padding: 7px 12px; border-radius: 999px; background: var(--raised); font-weight: 500; }
+.sdk-empty .col button.primary { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.sdk-recent .codicon { color: var(--fg-faint); }
+.sdk-recent { padding-left: 8px; }
+#sdk-body > .sub-title { padding: 8px 8px 4px; }
+.sdk-card { margin: 2px 2px 6px; padding: 12px; background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--radius); display: flex; flex-direction: column; gap: 10px; }
+.sdk-title { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.sdk-title .codicon-repo { color: var(--accent); }
+.sdk-title b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sdk-title .icon-btn { width: 24px; height: 24px; border-radius: 6px; display: grid; place-items: center; color: var(--fg-dim); }
+.sdk-title .icon-btn:hover { background: var(--raised); color: var(--fg); }
+.sdk-meta { margin-top: -6px; }
+.sdk-warn { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: var(--radius-sm); background: #f2b8721a; color: var(--warm); font-size: 12px; }
+.sdk-warn span { flex: 1; }
+.sdk-auth { display: flex; flex-direction: column; gap: 4px; color: var(--fg-dim); }
+.sdk-auth select { font-size: 12px; padding: 5px 8px; }
+.sdk-cmds { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.sdk-cmd { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 4px; border-radius: var(--radius-sm); background: var(--raised); font-size: 11px; color: var(--fg); }
+.sdk-cmd .codicon { font-size: 16px; color: var(--accent); }
+.sdk-cmd:hover:not(:disabled) { background: var(--line-2); }
+.sdk-running { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--fg-dim); }
+.sdk-running span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+.sdk-tx { display: flex; flex-direction: column; gap: 6px; }
+.sdk-tx input { font-size: 12px; padding: 5px 8px; }
+.sdk-tx button.primary { padding: 5px 12px; border-radius: 999px; font-weight: 600; font-size: 12px; }
+#sdk-tree .node { height: 24px; gap: 6px; font-size: 12.5px; }
+#sdk-tree .node.folder > .codicon { color: var(--fg-faint); }
+#sdk-tree .node > .codicon-file { color: var(--fg-faint); }
+.dirty-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--warm); margin-left: auto; flex: none; }
+.lmark.fluent { color: var(--accent); background: var(--accent-soft); }
+.lmark.ts, .lmark.tsx { color: #8fc7ff; }
+.lmark.json { color: var(--warm); }
+.lmark.md { color: var(--fg-dim); }
+.sdk-mode { margin: 4px 0 2px; align-self: flex-start; }
+
+/* ---------- Environment badge & read-only ---------- */
+.env-badge { -webkit-app-region: no-drag; flex: none; display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 10px; border-radius: 999px; font: 700 10.5px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; letter-spacing: .04em; border: 1px solid transparent; }
+.env-badge .codicon { font-size: 12px; }
+.env-dev { color: var(--accent); background: var(--accent-soft); border-color: #7fd1ae44; }
+.env-test { color: var(--warm); background: #f2b8721f; border-color: #f2b87244; }
+.env-prod { color: #ff8f86; background: #ff8f861f; border-color: #ff8f8655; }
+.env-prod.locked { color: #fff; background: #b8433b; border-color: #d65a51; }
+body.read-only #editor-area { box-shadow: inset 0 2px 0 #d65a51; }
+
+/* ---------- Audit log ---------- */
+.audit-head { display: flex; align-items: flex-end; gap: 16px; }
+.audit-head > div { flex: 1; }
+.audit-head h2 { margin: 0 0 2px; font-size: 18px; }
+.audit-head p { margin: 0; }
+.audit-filter { width: 280px; }
+.policy-card { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--panel-2); border: 1px solid var(--line); font-size: 12px; }
+.policy-card.managed { border-color: #8fc7ff44; }
+.policy-card > .codicon { color: #8fc7ff; margin-top: 1px; }
+.audit-table { width: 100%; border-collapse: collapse; font-size: 12px; user-select: text; }
+.audit-table th { text-align: left; color: var(--fg-dim); font-weight: 600; font-size: 11px; padding: 6px 8px; border-bottom: 1px solid var(--line-2); position: sticky; top: -16px; background: var(--panel); }
+.audit-table td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.audit-table td.mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: var(--fg-dim); white-space: nowrap; }
+.audit-table td.detail { color: var(--fg-dim); word-break: break-word; }
+.audit-table tr.blocked td:nth-child(2) { color: var(--error); }
+.audit-table tr.warn td:nth-child(2) { color: var(--warm); }
+.via-ai { font-size: 9.5px; font-weight: 700; color: var(--accent); background: var(--accent-soft); border-radius: 4px; padding: 1px 4px; margin-left: 4px; }
+
+/* ---------- AI settings ---------- */
+#ai-settings label.check { flex-direction: row; align-items: center; gap: 8px; color: var(--fg); font-size: 12px; display: flex; }
+#ai-settings label.check input { width: auto; accent-color: var(--accent); }

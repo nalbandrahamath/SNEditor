@@ -13,6 +13,10 @@ const filetypes = require('./lib/filetypes');
 const sync = require('./lib/sync');
 const monitor = require('./lib/monitor');
 const updaterLib = require('./lib/updater');
+const sdk = require('./lib/sdk');
+const policy = require('./lib/policy');
+const audit = require('./lib/audit');
+const { complete: aiComplete } = require('./lib/complete');
 let updater = null;
 
 // Serve the UI and Monaco from app://local so Monaco's web workers load from the same origin.
@@ -84,6 +88,38 @@ function requireClient() {
   return client;
 }
 
+// ---- environment protection & audit ----
+// Production profiles (and instances the organization's policy protects) are read-only:
+// saves, new records, background scripts, non-GET API calls, folder push and SDK deploys are refused.
+function envState(c = client) {
+  if (!c) return null;
+  const protectedByPolicy = policy.isProtected(c.base);
+  const prod = c.env === 'prod' || protectedByPolicy;
+  return {
+    env: protectedByPolicy && !c.env ? 'prod' : c.env || '',
+    readOnly: prod && !c.unlocked,
+    protectedByPolicy,
+    canUnlock: prod && !c.unlocked && !protectedByPolicy && policy.load().allowProductionUnlock !== false,
+    unlocked: !!c.unlocked,
+  };
+}
+function guardWrite(c, what) {
+  const st = envState(c);
+  if (st?.readOnly) {
+    audit.log({ action: 'blocked', what, instance: c.base, user: c.username, reason: 'read-only environment' });
+    throw new Error(`${new URL(c.base).host} is ${st.protectedByPolicy ? 'protected by your organization’s policy' : 'marked as Production'} and is read-only, so “${what}” was blocked.${st.canUnlock ? ' Unlock it for this session from the environment badge in the title bar if you really need to.' : ''}`);
+  }
+}
+async function checkUpdateSet(c) {
+  if (!policy.load().requireUpdateSet) return;
+  let cur = null;
+  try { cur = await c.currentUpdateSet(); } catch { return; }
+  if (cur && /^default$/i.test(String(cur.name || '').trim())) {
+    throw new Error('Your organization requires an update set: switch from “Default” to a named update set (Changes view) before saving.');
+  }
+}
+const record = (c, action, extra = {}) => audit.log({ action, instance: c?.base, user: c?.username, ...extra });
+
 // Wrap handlers so errors reach the renderer as { error } instead of noisy rejections.
 function handle(channel, fn) {
   ipcMain.handle(channel, async (_e, ...args) => {
@@ -103,28 +139,56 @@ handle('profiles:save', async (p) => {
 });
 
 handle('sn:connect', async (id) => {
-  const c = new ServiceNowClient(profiles.credentials(id));
+  const creds = profiles.credentials(id);
+  const c = new ServiceNowClient(creds);
   const { user } = await c.testConnection();
   c.profileId = id;
+  c.env = creds.env;
+  c.username = creds.username;
   client = c;
+  record(c, 'connect');
   agent?.reset(); cancelPendingCalls(); // a new instance starts a new assistant chat
   let scopes = [];
   try { scopes = await c.listScopes(); } catch { /* user may lack read on sys_scope */ }
-  return { user, instance: c.base, scopes };
+  return { user, instance: c.base, scopes, envState: envState(c) };
 });
-handle('sn:disconnect', () => { client = null; return true; });
+handle('env:state', () => ({ ...envState(), policy: publicPolicy() }));
+handle('env:unlock', async () => {
+  const c = requireClient();
+  const st = envState(c);
+  if (!st.canUnlock) throw new Error(st.protectedByPolicy ? 'Your organization’s policy keeps this instance read-only.' : 'Nothing to unlock');
+  const r = await dialog.showMessageBox(win, { type: 'warning', message: `Allow changes to ${new URL(c.base).host}?`, detail: 'This instance is marked as Production. Unlocking allows saves, background scripts and deploys until you disconnect. The unlock is recorded in the audit log.', buttons: ['Unlock for this session', 'Cancel'], defaultId: 1, cancelId: 1 });
+  if (r.response !== 0) return envState(c);
+  c.unlocked = true;
+  record(c, 'unlock-production');
+  return envState(c);
+});
+function publicPolicy() {
+  const p = policy.load();
+  return { managed: p.managed, source: p.source, error: p.error, ai: p.ai, requireUpdateSet: p.requireUpdateSet, protectedInstances: p.protectedInstances, auditDir: audit.dir() };
+}
+handle('policy:get', publicPolicy);
+handle('audit:recent', (limit) => audit.recent(Math.min(Number(limit) || 500, 5000)));
+handle('audit:reveal', () => { fs.mkdirSync(audit.dir(), { recursive: true }); shell.openPath(audit.dir()); return true; });
+handle('sn:disconnect', () => { if (client) record(client, 'disconnect'); client = null; return true; });
 
 handle('sn:list', (table, opts) => requireClient().listRecords(table, opts));
 handle('sn:get', (table, sysId, fields) => requireClient().getRecord(table, sysId, fields));
 handle('sn:save', async (table, sysId, field, content, expected, force) => {
   const c = requireClient();
+  guardWrite(c, `save ${table}.${field}`);
+  await checkUpdateSet(c);
   const r = await c.saveField(table, sysId, field, content, expected, force);
+  if (r.ok) record(c, 'save', { table, sys_id: sysId, fields: [field], forced: !!force });
   if (r.ok) { try { r.updateSet = await c.lastUpdateFor(table, sysId); } catch { /* no read access to sys_update_xml */ } }
   return r;
 });
 handle('sn:create', async (table, opts) => {
   const c = requireClient();
+  guardWrite(c, `create ${table}`);
+  await checkUpdateSet(c);
   const rec = await c.createRecord(table, templates.build(table, opts));
+  record(c, 'create', { table, sys_id: rec.sys_id, name: rec.name });
   try { rec.updateSet = await c.lastUpdateFor(table, rec.sys_id); } catch { /* optional */ }
   return rec;
 });
@@ -138,24 +202,37 @@ handle('sn:apps', async () => {
   return { apps, current: pref?.value || 'global', companyCode };
 });
 handle('sn:setApp', (id) => requireClient().setCurrentApp(id));
-handle('sn:createApp', (o) => requireClient().createApp(o || {}));
+handle('sn:createApp', async (o) => {
+  const c = requireClient();
+  guardWrite(c, 'create application');
+  const r = await c.createApp(o || {});
+  record(c, 'create-application', { name: o?.name, scope: o?.scope });
+  return r;
+});
 handle('sn:appFiles', (scope) => requireClient().appFiles(scope));
 handle('sn:schema', (table) => requireClient().tableSchema(table));
 handle('sn:record', (table, sysId) => requireClient().getFullRecord(table, sysId));
 handle('sn:saveFields', async (table, sysId, values, expected, force) => {
   const c = requireClient();
+  guardWrite(c, `save ${table}`);
+  await checkUpdateSet(c);
   const r = await c.saveFields(table, sysId, values, expected, force);
+  if (r.ok) record(c, 'save', { table, sys_id: sysId, fields: Object.keys(values || {}), forced: !!force });
   if (r.ok) { try { r.updateSet = await c.lastUpdateFor(table, sysId); } catch { /* no read access to sys_update_xml */ } }
   return r;
 });
 
 // ---- Developer tools ----
 handle('sn:logs', (opts) => requireClient().listLogs(opts));
-handle('sn:rest', (method, path, headers, body) => requireClient().request(method, path, headers, body));
+handle('sn:rest', (method, path, headers, body) => {
+  const c = requireClient();
+  if (String(method).toUpperCase() !== 'GET') { guardWrite(c, `${method} ${path}`); record(c, 'rest', { method, path }); }
+  return c.request(method, path, headers, body);
+});
 handle('us:current', () => requireClient().currentUpdateSet());
 handle('us:list', () => requireClient().listUpdateSets());
-handle('us:set', (id) => requireClient().setUpdateSet(id));
-handle('us:create', (name, description, application) => requireClient().createUpdateSet(name, description, application));
+handle('us:set', (id) => { record(client, 'switch-update-set', { sys_id: id }); return requireClient().setUpdateSet(id); });
+handle('us:create', (name, description, application) => { record(client, 'create-update-set', { name }); return requireClient().createUpdateSet(name, description, application); });
 handle('us:contents', (id) => requireClient().updateSetContents(id));
 handle('sn:versions', (table, sysId) => requireClient().listVersions(table, sysId));
 handle('sn:versionField', (versionId, field) => requireClient().versionField(versionId, field));
@@ -189,12 +266,24 @@ handle('sync:choose', async () => {
   return r.filePaths[0];
 });
 handle('sync:pull', (scope, tables) => sync.pull(requireClient(), syncDir(), { scope, tables }));
-handle('sync:push', (force) => sync.push(requireClient(), syncDir(), { force }));
+handle('sync:push', async (force) => {
+  const c = requireClient();
+  guardWrite(c, 'push folder changes');
+  await checkUpdateSet(c);
+  const r = await sync.push(c, syncDir(), { force });
+  record(c, 'sync-push', { forced: !!force, pushed: r?.pushed?.length ?? r?.pushed });
+  return r;
+});
 handle('sync:read', (rel) => sync.readFile(syncDir(), rel));
 handle('sync:open', () => shell.openPath(syncDir()));
 handle('sn:find', (term) => requireClient().findByName(term));
 handle('sn:search', (term, tables, scope) => requireClient().searchContent(term, tables, scope));
-handle('sn:run', (script, scope) => requireClient().runBackgroundScript(script, scope));
+handle('sn:run', (script, scope) => {
+  const c = requireClient();
+  guardWrite(c, 'run background script');
+  record(c, 'background-script', { scope, chars: String(script).length, script: String(script).slice(0, 4000) });
+  return c.runBackgroundScript(script, scope);
+});
 handle('update:state', () => updater.state());
 handle('update:check', () => updater.check(true));
 handle('update:install', () => updater.install());
@@ -212,6 +301,132 @@ handle('sn:openInBrowser', (table, sysId) => {
   shell.openExternal(sysId ? `${c.base}/${table}.do?sys_id=${sysId}` : `${c.base}/${table}_list.do`);
   return true;
 });
+// ---- ServiceNow SDK (Fluent) projects ----
+// Projects are chosen in a native dialog and remembered; the window can only reopen remembered ones.
+const sdkFile = () => path.join(app.getPath('userData'), 'sdk.json');
+const sdkStore = () => { try { return JSON.parse(fs.readFileSync(sdkFile(), 'utf8')); } catch { return { recent: [] }; } };
+const sdkSave = (st) => fs.writeFileSync(sdkFile(), JSON.stringify(st, null, 2));
+let sdkDir = null;
+function requireProject() {
+  if (!sdkDir) throw new Error('No ServiceNow SDK project is open. Open one from the SDK view.');
+  return sdkDir;
+}
+function useProject(dir) {
+  const info = sdk.info(dir);
+  sdkDir = dir;
+  const st = sdkStore();
+  st.recent = [dir, ...(st.recent || []).filter((d) => d !== dir)].slice(0, 10);
+  st.current = dir;
+  sdkSave(st);
+  return info;
+}
+handle('sdk:state', () => {
+  const st = sdkStore();
+  if (!sdkDir && st.current && fs.existsSync(path.join(st.current, 'now.config.json'))) sdkDir = st.current;
+  let current = null;
+  try { current = sdkDir ? sdk.info(sdkDir) : null; } catch { sdkDir = null; }
+  const recent = (st.recent || []).filter((d) => fs.existsSync(path.join(d, 'now.config.json'))).map((d) => {
+    try { const i = sdk.info(d); return { dir: d, name: i.name, scope: i.scope }; } catch { return null; }
+  }).filter(Boolean);
+  return { current, recent, connected: client ? { instance: client.base, user: client.username, ...envState() } : null };
+});
+handle('sdk:open', async () => {
+  const r = await dialog.showOpenDialog(win, { title: 'Open ServiceNow SDK project', buttonLabel: 'Open project', message: 'Choose the folder that contains now.config.json', properties: ['openDirectory'] });
+  if (r.canceled || !r.filePaths[0]) return null;
+  return useProject(r.filePaths[0]);
+});
+handle('sdk:use', (dir) => {
+  if (!(sdkStore().recent || []).includes(dir)) throw new Error('Open that project with Open Project first');
+  return useProject(dir);
+});
+handle('sdk:close', () => { sdkDir = null; const st = sdkStore(); delete st.current; sdkSave(st); return true; });
+handle('sdk:info', () => sdk.info(requireProject()));
+handle('sdk:files', () => sdk.listFiles(requireProject()));
+handle('sdk:read', (rel) => sdk.readFile(requireProject(), rel));
+handle('sdk:write', (rel, content, mtime, force) => {
+  const dir = requireProject();
+  const r = sdk.writeFile(dir, rel, content, mtime, force);
+  if (r.ok) audit.log({ action: 'sdk-save', project: dir, file: rel, chars: String(content).length });
+  return r;
+});
+handle('sdk:reveal', (rel) => { shell.showItemInFolder(sdk.resolveIn(requireProject(), rel || '.')); return true; });
+handle('sdk:stop', (id) => sdk.stop(id));
+
+// Runs one SDK command in the open project, streaming output to the window.
+// useConnection: authenticate as the connected SN Editor instance (credentials only in the child's env).
+async function runSdk(command, args = [], { useConnection = false, confirmed = false, via = 'editor', npm = false, dir } = {}) {
+  dir ||= command === 'explain' && !sdkDir ? app.getPath('temp') : requireProject();
+  const quiet = command === 'explain'; // docs lookups don't clutter the Console
+  const argv = npm ? ['install'] : sdk.checkArgs(command, args);
+  const spec = sdk.COMMANDS[command] || {};
+  let credentials = null;
+  if (useConnection) {
+    const c = requireClient();
+    if (spec.writesInstance) guardWrite(c, `SDK ${command}`);
+    const creds = profiles.credentials(c.profileId);
+    credentials = { instance: c.base, username: creds.username, password: creds.password };
+  }
+  const target = useConnection ? new URL(client.base).host : (args.includes('--auth') ? `SDK credential “${args[args.indexOf('--auth') + 1]}”` : 'the SDK’s default credential');
+  if (!confirmed && (spec.writesInstance || spec.rewritesSource) && !args.includes('--info')) {
+    const r = await dialog.showMessageBox(win, {
+      type: 'warning',
+      message: spec.writesInstance ? `Deploy ${sdk.info(dir).name} to ${target}?` : 'Transform records into Fluent source?',
+      detail: spec.writesInstance
+        ? `now-sdk ${argv.join(' ')}\n\nThis installs or updates the application on the instance${args.includes('--reinstall') ? ' and REINSTALLS it: metadata created on the instance that is not in this project is lost' : ''}.`
+        : `now-sdk ${argv.join(' ')}\n\nThis writes and reformats source files in the project. Commit or back up your work first.`,
+      buttons: [spec.writesInstance ? 'Deploy' : 'Transform', 'Cancel'], defaultId: 1, cancelId: 1,
+    });
+    if (r.response !== 0) return { cancelled: true };
+  }
+  if (spec.writesInstance || spec.rewritesSource || npm) audit.log({ action: npm ? 'npm-install' : `sdk-${command}`, project: dir, args: argv, target, via, instance: useConnection ? client.base : undefined });
+  const job = sdk.run({ dir, args: argv, npm, credentials, onData: quiet ? null : (chunk) => win?.webContents.send('sdk:output', { id: job.id, chunk }) });
+  const shown = job.command.replace(/^npx(\.cmd)? --yes @servicenow\/sdk/, 'now-sdk').replace(/^now-sdk\.cmd/, 'now-sdk');
+  if (!quiet) win?.webContents.send('sdk:started', { id: job.id, command: shown, via });
+  const res = await job.promise;
+  if (!quiet) win?.webContents.send('sdk:done', { id: job.id, code: res.code, ms: res.ms });
+  if (spec.writesInstance && res.code === 0) audit.log({ action: `sdk-${command}-done`, project: dir, target, via });
+  return { id: job.id, code: res.code, ms: res.ms, output: res.output, command: job.command };
+}
+handle('sdk:run', (command, args, opts) => runSdk(command, args, { ...opts, confirmed: false, via: 'editor' }));
+handle('sdk:npmInstall', () => runSdk('npm', [], { npm: true }));
+handle('sdk:init', async (o = {}) => {
+  const name = String(o.packageName || '').trim();
+  if (!/^[a-z0-9][a-z0-9._-]{0,213}$/.test(name)) throw new Error('Package name must be lowercase letters, numbers, dots, dashes or underscores');
+  if (o.scopeName && !/^[a-z][a-z0-9_]{1,17}$/.test(o.scopeName)) throw new Error('Scope must be lowercase, start with a letter and be at most 18 characters');
+  if (!String(o.appName || '').trim() && !o.from) throw new Error('Application name is required');
+  const r = await dialog.showOpenDialog(win, { title: 'Where should the project folder go?', buttonLabel: 'Create here', properties: ['openDirectory', 'createDirectory'] });
+  if (r.canceled || !r.filePaths[0]) return null;
+  const dir = path.join(r.filePaths[0], name);
+  if (fs.existsSync(dir) && fs.readdirSync(dir).length) throw new Error(`${dir} already exists and is not empty`);
+  fs.mkdirSync(dir, { recursive: true });
+  const args = ['init', '--packageName', name];
+  if (o.from) args.push('--from', String(o.from));
+  else args.push('--appName', String(o.appName).trim(), '--scopeName', String(o.scopeName), '--template', String(o.template || 'typescript.basic'));
+  const useConnection = !!client;
+  let credentials = null;
+  if (useConnection) {
+    const creds = profiles.credentials(client.profileId);
+    credentials = { instance: client.base, username: creds.username, password: creds.password };
+  }
+  audit.log({ action: 'sdk-init', project: dir, from: o.from || undefined, instance: client?.base });
+  const job = sdk.run({ dir, args, credentials, onData: (chunk) => win?.webContents.send('sdk:output', { id: job.id, chunk }) });
+  win?.webContents.send('sdk:started', { id: job.id, command: `now-sdk ${args.join(' ')}`, via: 'editor' });
+  const res = await job.promise;
+  win?.webContents.send('sdk:done', { id: job.id, code: res.code, ms: res.ms });
+  if (res.code !== 0 || !fs.existsSync(path.join(dir, 'now.config.json'))) throw new Error(`now-sdk init failed (exit ${res.code}). See the Console.`);
+  return useProject(dir);
+});
+
+// What the assistant can do with the open project. Changes to files go through the editor (unsaved,
+// reviewable); deploys and transforms are approved in the chat before they run.
+const sdkAdapter = {
+  info: () => sdk.info(requireProject()),
+  files: () => sdk.listFiles(requireProject()),
+  read: (rel) => sdk.readFile(requireProject(), rel),
+  run: (command, args, opts) => runSdk(command, args, { ...opts, confirmed: true, via: 'assistant' }),
+  hasProject: () => !!sdkDir,
+};
+
 // ---- AI assistant ----
 let agent = null;
 const pendingCalls = new Map(); // callId -> { resolve, reject }
@@ -220,6 +435,11 @@ function getAgent() {
   if (!agent) {
     agent = new AgentSession({
       getClient: requireClient,
+      guard: (what) => guardWrite(requireClient(), what),
+      checkUpdateSet: () => checkUpdateSet(requireClient()),
+      audit: (action, extra) => record(client, action, { via: 'assistant', ...extra }),
+      policy: () => policy.load(),
+      sdk: sdkAdapter,
       apiKey: settings.apiKey(),
       netFetch,
       instances: { list: () => profiles.list(), client: (id) => new ServiceNowClient(profiles.credentials(id)) },
@@ -245,7 +465,9 @@ ipcMain.handle('agent:call-result', (_e, { callId, result, error }) => {
   pendingCalls.delete(callId);
   error ? p.reject(new Error(error)) : p.resolve(result);
 });
+function requireAi() { if (!policy.load().ai.enabled) throw new Error('AI features are turned off by your organization’s policy.'); }
 handle('agent:send', async (text, context, scope) => {
+  requireAi();
   const a = getAgent();
   try { await a.send(text, context, scope); } catch (err) { if (!a.stopped) throw new Error(describeError(err)); }
   return { stopped: a.stopped };
@@ -253,16 +475,29 @@ handle('agent:send', async (text, context, scope) => {
 // Best-practice review with Claude (one request per review; the window decides when).
 let reviewClient = null;
 handle('advisor:review', async (payload) => {
+  requireAi();
   reviewClient ||= new Anthropic({ ...(settings.apiKey() ? { apiKey: settings.apiKey() } : {}), fetch: netFetch });
   try { return await reviewScript(reviewClient, payload); } catch (err) { throw new Error(describeError(err)); }
 });
 
 handle('agent:stop', () => { agent?.stop(); cancelPendingCalls(); return true; });
 handle('agent:reset', () => { agent?.reset(); cancelPendingCalls(); return true; });
-handle('agent:settings', () => ({ hasApiKey: settings.hasApiKey(), model: MODEL, envKey: !!process.env.ANTHROPIC_API_KEY }));
+handle('agent:settings', () => {
+  const p = policy.load();
+  return { hasApiKey: settings.hasApiKey(), model: MODEL, envKey: !!process.env.ANTHROPIC_API_KEY, aiEnabled: p.ai.enabled, inlineAllowed: p.ai.enabled && p.ai.inlineCompletions, inline: settings.get('inlineCompletions') === true };
+});
+handle('agent:setInline', (on) => { settings.set('inlineCompletions', !!on); return !!on; });
+// Inline ghost-text completions with a small fast model.
+let completeClient = null;
+handle('ai:complete', async (payload) => {
+  const p = policy.load();
+  if (!p.ai.enabled || !p.ai.inlineCompletions || settings.get('inlineCompletions') !== true) return { text: '' };
+  completeClient ||= new Anthropic({ ...(settings.apiKey() ? { apiKey: settings.apiKey() } : {}), fetch: netFetch, maxRetries: 0 });
+  try { return await aiComplete(completeClient, payload || {}); } catch (err) { throw new Error(describeError(err)); }
+});
 handle('agent:setApiKey', (key) => {
   settings.setApiKey(key);
-  reviewClient = null;
+  reviewClient = null; completeClient = null;
   agent?.stop(); agent = null; // recreate with the new credentials, starting a fresh chat
   return { hasApiKey: settings.hasApiKey() };
 });
@@ -309,6 +544,8 @@ function buildMenu() {
       cmd('System Log', 'CmdOrCtrl+Shift+Y', 'logs'),
       cmd('Instance Health', 'CmdOrCtrl+Shift+M', 'health'),
       cmd('History & Compare', 'CmdOrCtrl+Shift+H', 'history'),
+      cmd('ServiceNow SDK', 'CmdOrCtrl+Shift+K', 'sdk'),
+      cmd('Audit Log', 'CmdOrCtrl+Shift+L', 'audit'),
       { type: 'separator' },
       { role: 'toggleDevTools' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'togglefullscreen' },
     ] },
@@ -335,4 +572,5 @@ app.whenReady().then(() => {
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 
+app.on('before-quit', () => sdk.stopAll());
 app.on('window-all-closed', () => { if (process.platform !== 'darwin' || process.env.SNE_SELFTEST) app.quit(); });

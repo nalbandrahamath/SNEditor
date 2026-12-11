@@ -76,9 +76,9 @@ const cfgOf = (table) => state.tables.find((t) => t.table === table);
 const langOf = (table, field) => cfgOf(table)?.languages?.[field] || 'javascript';
 const formOf = (t) => (t?.table ? state.forms[`${t.table}:${t.sysId}`] : null);
 const formDirty = (t) => !!formOf(t) && Object.keys(formOf(t).changes).length > 0;
-const isDirty = (t) => (t.kind === 'record' && (t.model.getAlternativeVersionId() !== t.saved || formDirty(t))) || (t.kind === 'form' && formDirty(t));
+const isDirty = (t) => ((t.kind === 'record' || t.kind === 'local') && (t.model.getAlternativeVersionId() !== t.saved || formDirty(t))) || (t.kind === 'form' && formDirty(t));
 // Other scripts (devtools.js) register here to react to connecting and disconnecting.
-const hooks = { connect: [], disconnect: [], save: [], activate: [], close: [], reload: [], app: [] };
+const hooks = { connect: [], disconnect: [], save: [], activate: [], close: [], reload: [], app: [], init: [] };
 const runHooks = (name, ...a) => hooks[name].forEach((fn) => { try { fn(...a); } catch (err) { console.error(err); } });
 
 // ---------- status / output ----------
@@ -246,6 +246,7 @@ function openProfileForm(p) {
   f.elements.name.value = p?.name || '';
   f.elements.instance.value = p?.instance || '';
   f.elements.username.value = p?.username || '';
+  f.elements.env.value = p?.env || '';
   f.elements.password.required = !p;
   f.elements.password.placeholder = p ? 'Leave blank to keep the saved password' : '';
   f.elements[p ? 'name' : 'instance'].focus();
@@ -551,7 +552,7 @@ function activate(tab) {
   if (tab.viewState) editor.restoreViewState(tab.viewState);
   $('#editor').classList.add('show');
   $('#welcome').style.display = 'none';
-  $('#sb-lang').textContent = { javascript: 'JavaScript', xml: 'Jelly / XML', html: 'HTML', scss: 'SCSS', json: 'JSON', snrest: 'HTTP request', plaintext: 'Text' }[tab.model.getLanguageId()] || tab.model.getLanguageId();
+  $('#sb-lang').textContent = { javascript: 'JavaScript', xml: 'Jelly / XML', html: 'HTML', scss: 'SCSS', json: 'JSON', typescript: 'TypeScript', markdown: 'Markdown', css: 'CSS', snrest: 'HTTP request', plaintext: 'Text' }[tab.model.getLanguageId()] || tab.model.getLanguageId();
   renderTabs(); renderBreadcrumbs(); renderActions();
   runHooks('activate', tab);
   editor.focus();
@@ -559,7 +560,7 @@ function activate(tab) {
 
 async function closeTab(tab) {
   if (isDirty(tab)) {
-    const r = await sn.confirm(`Save changes to “${tab.name}” (${tab.field})?`, 'Your changes will be lost if you don’t save them.', ['Save', 'Don’t Save', 'Cancel']);
+    const r = await sn.confirm(`Save changes to “${tab.name}”${tab.field ? ` (${tab.field})` : ''}?`, 'Your changes will be lost if you don’t save them.', ['Save', 'Don’t Save', 'Cancel']);
     if (r === 2) return false;
     if (r === 0 && !(await saveTab(tab))) return false;
     if (r === 1 && formOf(tab)) formOf(tab).changes = {};
@@ -638,6 +639,7 @@ function renderActions() {
 }
 
 async function saveTab(tab = state.active) {
+  if (tab?.kind === 'local') return saveLocal(tab);
   if (!tab || (tab.kind !== 'record' && tab.kind !== 'form')) return true;
   if (!isDirty(tab)) { setStatus('No changes to save'); return true; }
   const form = formOf(tab);
@@ -881,10 +883,12 @@ async function init() {
     await loadMonaco();
     await refreshProfiles();
     const last = state.profiles.find((p) => p.id === localStorage.getItem('lastProfile'));
+    runHooks('init');
     if (last) await connect(last);
     else if (!state.profiles.length) ensureView('connections');
   } catch (err) {
     reportError('Startup failed', err);
   }
 }
-init();
+// Start once every script has loaded, so their hooks are registered before connecting.
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();

@@ -10,13 +10,15 @@
 <body>
   <header id="titlebar">
     <div class="brand"><span class="mark" aria-hidden="true"></span><span>SN <b>Editor</b></span></div>
+    <button id="env-badge" class="env-badge" hidden></button>
     <button id="app-chip" class="app-chip" title="Switch application (⇧⌘O)" hidden></button>
     <nav id="nav" aria-label="Views">
       <button data-view="explorer" class="active" title="Application explorer (⇧⌘E)"><i class="codicon codicon-files"></i><span>Explorer</span></button>
-      <button data-view="search" title="Code search (⇧⌘F)"><i class="codicon codicon-search"></i><span>Code Search</span></button>
+      <button data-view="search" title="Code search (⇧⌘F)"><i class="codicon codicon-search"></i><span>Search</span></button>
       <button id="act-bg" title="Script runner (⇧⌘B)"><i class="codicon codicon-play-circle"></i><span>Run</span></button>
       <button id="act-api" title="API explorer (⇧⌘A)"><i class="codicon codicon-globe"></i><span>API</span></button>
       <button id="act-health" title="Instance health (⇧⌘M)"><i class="codicon codicon-pulse"></i><span>Health</span></button>
+      <button data-view="sdk" title="ServiceNow SDK projects (⇧⌘K)"><i class="codicon codicon-package"></i><span>SDK</span></button>
       <button data-view="changes" title="Update sets and folder sync (⇧⌘G)"><i class="codicon codicon-git-pull-request"></i><span>Changes</span></button>
       <button data-view="connections" title="Instances"><i class="codicon codicon-server-environment"></i><span>Instances</span></button>
     </nav>
@@ -101,6 +103,17 @@
       </section>
 
       <!-- Connections -->
+      <section class="view" data-view="sdk">
+        <div class="view-header"><span>ServiceNow SDK</span>
+          <span class="actions">
+            <button id="sdk-btn-new" title="New SDK project"><i class="codicon codicon-new-folder"></i></button>
+            <button id="sdk-btn-open" title="Open project folder"><i class="codicon codicon-folder-opened"></i></button>
+            <button id="sdk-btn-refresh" title="Refresh files"><i class="codicon codicon-refresh"></i></button>
+          </span>
+        </div>
+        <div id="sdk-body" class="scroll"></div>
+      </section>
+
       <section class="view" data-view="connections">
         <div class="view-header"><span>Instances</span>
           <span class="actions"><button id="btn-new-profile" title="Add instance"><i class="codicon codicon-add"></i></button></span>
@@ -113,6 +126,14 @@
           <label>Instance <input name="instance" placeholder="dev12345 or https://acme.service-now.com" required spellcheck="false" /></label>
           <label>Username <input name="username" required autocomplete="off" spellcheck="false" /></label>
           <label>Password <input name="password" type="password" autocomplete="off" /></label>
+          <label>Environment
+            <select name="env">
+              <option value="">Not set</option>
+              <option value="dev">Development</option>
+              <option value="test">Test / QA</option>
+              <option value="prod">Production (read-only)</option>
+            </select>
+          </label>
           <p class="muted small" id="profile-pw-hint">Stored encrypted with your system's secure storage.</p>
           <div class="row">
             <button type="submit" class="primary">Test &amp; save</button>
@@ -135,6 +156,7 @@
         <div id="editor"></div>
         <div id="health" class="page" hidden></div>
         <div id="form-page" class="page" hidden></div>
+        <div id="audit-page" class="page" hidden></div>
         <div id="welcome">
           <div class="hero-mark" aria-hidden="true"></div>
           <h1>SN <b>Editor</b></h1>
@@ -211,6 +233,8 @@
           <button type="button" id="ai-key-remove">Remove key</button>
           <button type="button" id="ai-settings-close">Done</button>
         </div>
+        <label class="check"><input type="checkbox" id="ai-inline" /> Inline AI completions (ghost text, Tab to accept)</label>
+        <p class="muted small" id="ai-policy-note"></p>
         <p class="muted small">No key? If you've run <code>ant auth login</code> on this computer, the assistant uses that sign-in. The key is encrypted with your system's secure storage.</p>
       </form>
       <div id="chat" class="scroll" aria-live="polite">
@@ -297,6 +321,35 @@
     </div>
   </div>
 
+  <div id="sdk-modal" class="modal" hidden>
+    <form id="sdk-new-form" class="modal-box new-box">
+      <div class="modal-head"><span>New ServiceNow SDK project</span><button type="button" class="icon-only soft" id="sdk-new-close" title="Close"><i class="codicon codicon-close"></i></button></div>
+      <div class="new-fields">
+        <div class="seg sdk-mode" role="tablist">
+          <button type="button" data-mode="new" class="on">New application</button>
+          <button type="button" data-mode="convert">Convert an existing app</button>
+        </div>
+        <label data-for="new">Application name <input name="appName" placeholder="Fleet Tracker" spellcheck="false" autocomplete="off" /></label>
+        <label data-for="convert" hidden>Application <select name="from"></select></label>
+        <label>Package name (folder) <input name="packageName" placeholder="fleet-tracker" spellcheck="false" autocomplete="off" required /></label>
+        <label data-for="new">Scope <input name="scopeName" placeholder="x_acme_fleet" spellcheck="false" autocomplete="off" maxlength="18" /></label>
+        <label data-for="new">Template
+          <select name="template">
+            <option value="typescript.basic">TypeScript</option>
+            <option value="javascript.basic">JavaScript</option>
+            <option value="typescript.react">TypeScript + React UI page</option>
+            <option value="typescript.vue">TypeScript + Vue UI page</option>
+            <option value="javascript.react">JavaScript + React UI page</option>
+            <option value="base">Minimal</option>
+          </select>
+        </label>
+        <p class="muted small" id="sdk-new-hint"></p>
+        <p class="error small" id="sdk-new-error"></p>
+      </div>
+      <div class="modal-foot"><button type="button" class="soft" id="sdk-new-cancel">Cancel</button><button type="submit" class="primary">Choose folder &amp; create</button></div>
+    </form>
+  </div>
+
   <script src="../node_modules/monaco-editor/min/vs/loader.js"></script>
   <script src="sn-types.js"></script>
   <script src="renderer.js"></script>
@@ -307,5 +360,8 @@
   <script src="monitor.js"></script>
   <script src="updates.js"></script>
   <script src="studio.js"></script>
+  <script src="sdk.js"></script>
+  <script src="ai-editor.js"></script>
+  <script src="enterprise.js"></script>
 </body>
 </html>
