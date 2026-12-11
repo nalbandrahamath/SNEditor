@@ -1,7 +1,7 @@
 {
   "name": "servicenow-editor",
   "productName": "SN Editor",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Standalone desktop editor for ServiceNow scripts",
   "author": "SN Editor",
   "main": "main.js",
