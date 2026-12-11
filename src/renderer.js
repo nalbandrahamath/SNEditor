@@ -65,13 +65,20 @@ const state = {
   tabs: [],
   active: null,
   filter: '',
+  categories: [],      // Studio file-type groups (lib/filetypes.js)
+  fileTypes: [],
+  app: null,           // scoped application: { loading } | { error } | { labels, truncated, total }
+  catClosed: new Set(JSON.parse(localStorage.getItem('catClosed') || '[]')),
+  forms: {},           // `${table}:${sysId}` -> { schema, record, changes } for form fields (studio.js)
 };
 let editor;
 const cfgOf = (table) => state.tables.find((t) => t.table === table);
 const langOf = (table, field) => cfgOf(table)?.languages?.[field] || 'javascript';
-const isDirty = (t) => t.kind === 'record' && t.model.getAlternativeVersionId() !== t.saved;
+const formOf = (t) => (t?.table ? state.forms[`${t.table}:${t.sysId}`] : null);
+const formDirty = (t) => !!formOf(t) && Object.keys(formOf(t).changes).length > 0;
+const isDirty = (t) => (t.kind === 'record' && (t.model.getAlternativeVersionId() !== t.saved || formDirty(t))) || (t.kind === 'form' && formDirty(t));
 // Other scripts (devtools.js) register here to react to connecting and disconnecting.
-const hooks = { connect: [], disconnect: [], save: [], activate: [], close: [] };
+const hooks = { connect: [], disconnect: [], save: [], activate: [], close: [], reload: [], app: [] };
 const runHooks = (name, ...a) => hooks[name].forEach((fn) => { try { fn(...a); } catch (err) { console.error(err); } });
 
 // ---------- status / output ----------
@@ -274,18 +281,17 @@ async function connect(p) {
     const res = await sn.connect(p.id);
     state.conn = { profile: p, ...res };
     localStorage.setItem('lastProfile', p.id);
-    state.tree = {}; state.openRecords.clear(); state.scope = localStorage.getItem(`scope:${p.id}`) || '';
-    const sel = $('#scope-select');
-    sel.replaceChildren(el('option', { value: '' }, 'All scopes'),
-      ...res.scopes.map((s) => el('option', { value: s.sys_id }, `${s.name} (${s.scope})`)));
-    sel.value = state.scope;
-    if (sel.value !== state.scope) state.scope = '';
+    state.tree = {}; state.forms = {}; state.openRecords.clear();
+    const saved = localStorage.getItem(`scope:${p.id}`);
+    state.scope = saved != null && (saved === '' || res.scopes.some((s) => s.sys_id === saved)) ? saved : 'global';
+    state.needsAppPick = saved == null && res.scopes.length > 1;
     document.body.classList.add('connected');
     $('#title-text').textContent = res.instance;
     $('#sb-conn span:last-child').textContent = `${p.name} · ${res.user}`;
     updateScopeStatus();
     setStatus(`Connected to ${new URL(res.instance).host}`, 'ok');
-    renderProfiles(); renderTree(); renderWelcome(); renderActions();
+    renderProfiles(); renderWelcome(); renderActions();
+    loadExplorer();
     ensureView('explorer');
     runHooks('connect');
   } catch (err) {
@@ -294,7 +300,7 @@ async function connect(p) {
   }
 }
 function disconnected() {
-  state.conn = null; state.tree = {};
+  state.conn = null; state.tree = {}; state.app = null; state.forms = {};
   document.body.classList.remove('connected');
   $('#title-text').textContent = '';
   $('#sb-conn span:last-child').textContent = 'Not connected';
@@ -305,18 +311,26 @@ function disconnected() {
 }
 function updateScopeStatus() {
   const s = state.conn?.scopes.find((x) => x.sys_id === state.scope);
-  $('#sb-scope').textContent = state.conn ? `Scope: ${s ? s.scope : 'all'}` : '';
+  $('#sb-scope').textContent = state.conn ? `App: ${state.scope === '' ? 'All applications' : s ? s.name : 'Global'}` : '';
   renderActions();
+  runHooks('app');
 }
 
-// ---------- explorer tree ----------
+// ---------- application explorer (grouped like Studio) ----------
+// Scoped application: every file comes from one sys_metadata query, so empty types are hidden.
+// Global / all applications: each file type loads when it is expanded.
+const isScoped = () => !!state.scope && state.scope !== 'global';
+const typeOf = (table) => state.fileTypes.find((t) => t.table === table);
+const typeLabel = (table) => typeOf(table)?.label || cfgOf(table)?.label || state.app?.labels?.[table] || table;
+const singular = (label) => String(label).replace(/ies$/, 'y').replace(/sses$/, 'ss').replace(/s$/, '');
 async function toggleTable(table, force) {
   const node = (state.tree[table] ||= { open: false, loaded: false, rows: [] });
   node.open = force ?? !node.open;
-  if (node.open && !node.loaded && !node.loading) await loadTable(table);
+  if (node.open && !node.loaded && !node.loading && !isScoped()) await loadTable(table);
   else renderTree();
 }
 async function loadTable(table) {
+  if (isScoped()) return loadExplorer(true);
   const node = (state.tree[table] ||= { open: true, rows: [] });
   node.loading = true; node.error = null; renderTree();
   try {
@@ -326,73 +340,145 @@ async function loadTable(table) {
   node.loading = false;
   renderTree();
 }
+// keepOpen: refresh after a create or save without collapsing what's expanded.
+let explorerSeq = 0;
+async function loadExplorer(keepOpen = false) {
+  const open = new Set(Object.entries(state.tree).filter(([, n]) => n.open).map(([t]) => t));
+  const seq = ++explorerSeq;
+  state.tree = {}; state.app = null;
+  if (!state.conn) { renderTree(); return; }
+  if (!isScoped()) {
+    if (keepOpen) for (const t of open) toggleTable(t, true);
+    renderTree();
+    return;
+  }
+  state.app = { loading: true };
+  renderTree();
+  try {
+    const r = await sn.studio.files(state.scope);
+    if (seq !== explorerSeq) return;
+    state.app = { labels: r.labels || {}, truncated: r.truncated, total: r.rows.length };
+    for (const row of r.rows) {
+      const n = (state.tree[row.sys_class_name] ||= { open: keepOpen && open.has(row.sys_class_name), loaded: true, rows: [] });
+      n.rows.push({ sys_id: row.sys_id, name: row.sys_name || row.sys_id, sys_updated_on: row.sys_updated_on });
+    }
+  } catch (err) {
+    if (seq !== explorerSeq) return;
+    state.app = { error: err.message };
+  }
+  renderTree();
+}
 function langIcon(lang) {
   const kind = lang === 'javascript' ? 'js' : lang === 'scss' ? 'css' : 'html';
   return el('span', { class: `lmark ${kind}`, title: lang }, { js: 'JS', css: 'CSS', html: '</>' }[kind]);
 }
-// Short colored badge per table in the Library.
+// Short colored badge per file type.
 const TABLE_BADGES = {
   sys_script_include: ['SI', '#7fd1ae'], sys_script: ['BR', '#f2b872'], sys_script_client: ['CS', '#8ab4f8'],
   sys_ui_action: ['UA', '#f28b82'], sys_ui_script: ['US', '#c58af9'], sys_ui_policy: ['UP', '#fdd663'],
   sys_script_fix: ['FX', '#ff9e7a'], sysauto_script: ['SJ', '#78d9ec'], sys_ws_operation: ['RS', '#a8dab5'],
   sys_script_email: ['MS', '#f6aea9'], sys_ui_page: ['PG', '#aecbfa'], sp_widget: ['SP', '#d7aefb'],
+  sys_db_object: ['TB', '#8fc7ff'], sys_ui_macro: ['UM', '#aecbfa'], sysevent_script_action: ['SA', '#f2b872'],
+  sys_ws_definition: ['RA', '#a8dab5'], sys_user_role: ['RL', '#fdd663'], sys_security_acl: ['AC', '#f28b82'],
+  sys_app_application: ['MN', '#78d9ec'], sys_app_module: ['MD', '#78d9ec'], sysevent_email_action: ['NT', '#f6aea9'],
+  sysevent_register: ['EV', '#ff9e7a'], sp_page: ['PP', '#d7aefb'], sys_properties: ['PR', '#c58af9'], sys_atf_test: ['TS', '#7fd1ae'],
 };
 function tableBadge(table) {
   const [abbr, color] = TABLE_BADGES[table] || ['··', '#9aa4b2'];
   return el('span', { class: 'badge', style: `--c:${color}` }, abbr);
 }
+// Opens a file the Studio way: script types in the code editor (with the form above it), others as a form.
+function openFile(table, sysId, name) {
+  const cfg = cfgOf(table);
+  if (cfg) openRecord(table, sysId, cfg.fields[0], name);
+  else openForm(table, sysId, name);
+}
 function renderTree() {
   const tree = $('#tree');
   if (!state.conn) {
-    tree.replaceChildren(el('div', { class: 'tree-msg' }, 'Connect to an instance to browse its scripts.'),
+    tree.replaceChildren(el('div', { class: 'tree-msg' }, 'Connect to an instance to browse its applications.'),
       el('div', { class: 'tree-msg' }, el('button', { class: 'empty-cta', onclick: () => ensureView('connections') }, 'Add or choose an instance')));
     return;
   }
+  if (state.app?.loading) { tree.replaceChildren(el('div', { class: 'tree-msg' }, icon('loading', 'codicon-modifier-spin'), ' Loading application files…')); return; }
+  if (state.app?.error) { tree.replaceChildren(el('div', { class: 'tree-msg error' }, state.app.error)); return; }
   const filter = state.filter.toLowerCase();
   const pad = (lvl) => `padding-left:${8 + lvl * 12}px`;
+  const scoped = isScoped();
   const out = [];
-  for (const t of state.tables) {
-    const node = state.tree[t.table] || {};
-    const rows = filter ? (node.rows || []).filter((r) => r.name.toLowerCase().includes(filter)) : node.rows || [];
-    if (filter && node.loaded && !rows.length) continue;
-    const open = node.open || (filter && node.loaded);
-    out.push(el('div', { class: 'node' + (node.loading ? ' loading' : ''), style: pad(0), role: 'treeitem', onclick: () => toggleTable(t.table) },
-      el('span', { class: 'twistie' + (open ? ' open' : '') }, icon('chevron-right')),
-      tableBadge(t.table),
-      el('span', { class: 'label' }, t.label),
-      node.loaded ? el('span', { class: 'count' }, rows.length >= 1000 ? '1000+' : rows.length) : null));
-    if (!open) continue;
-    if (node.error) out.push(el('div', { class: 'tree-msg error', style: pad(2) }, node.error));
-    else if (node.loaded && !rows.length) out.push(el('div', { class: 'tree-msg', style: pad(2) }, 'No records'));
-    for (const r of rows) {
-      const key = `${t.table}:${r.sys_id}`;
-      const multi = t.fields.length > 1;
-      const recOpen = state.openRecords.has(key);
-      const desc = t.sub && r[t.sub] ? (typeof r[t.sub] === 'object' ? '' : r[t.sub]) : '';
-      out.push(el('div', {
-        class: 'node' + (r.active === 'false' ? ' inactive' : '') + (state.selectedKey === key ? ' selected' : ''),
-        style: pad(1), title: `${r.name}\nUpdated ${r.sys_updated_on}`,
-        onclick: () => {
-          state.selectedKey = key;
-          if (multi) { recOpen ? state.openRecords.delete(key) : state.openRecords.add(key); renderTree(); }
-          else openRecord(t.table, r.sys_id, t.fields[0], r.name);
+  const known = new Set(state.fileTypes.map((t) => t.table));
+  const categories = state.categories.map((c) => ({ ...c, types: c.types }));
+  if (scoped) {
+    const other = Object.keys(state.tree).filter((t) => !known.has(t)).sort((a, b) => typeLabel(a).localeCompare(typeLabel(b)));
+    if (other.length) categories.push({ id: 'other', label: 'Other files', icon: 'files', types: other.map((t) => ({ table: t, label: typeLabel(t) })) });
+  }
+  for (const c of categories) {
+    const types = c.types.filter((t) => !scoped || state.tree[t.table]?.rows.length);
+    if (!types.length) continue;
+    const catOpen = !state.catClosed.has(c.id) || !!filter;
+    const catRows = [];
+    let catCount = 0;
+    for (const t of types) {
+      const node = state.tree[t.table] || {};
+      const rows = filter ? (node.rows || []).filter((r) => String(r.name).toLowerCase().includes(filter)) : node.rows || [];
+      catCount += rows.length;
+      if (filter && (!node.loaded || !rows.length)) continue;
+      const open = node.open || (filter && node.loaded);
+      catRows.push(el('div', { class: 'node' + (node.loading ? ' loading' : ''), style: pad(1), role: 'treeitem', title: t.description || t.label, onclick: () => toggleTable(t.table) },
+        el('span', { class: 'twistie' + (open ? ' open' : '') }, icon('chevron-right')),
+        tableBadge(t.table),
+        el('span', { class: 'label' }, t.label),
+        node.loaded ? el('span', { class: 'count' }, rows.length >= 1000 ? '1000+' : rows.length) : null));
+      if (!open) continue;
+      if (node.error) catRows.push(el('div', { class: 'tree-msg error', style: pad(3) }, node.error));
+      else if (node.loaded && !rows.length) catRows.push(el('div', { class: 'tree-msg', style: pad(3) }, 'No files'));
+      const cfg = cfgOf(t.table);
+      for (const r of rows) {
+        const key = `${t.table}:${r.sys_id}`;
+        const multi = cfg?.fields.length > 1;
+        const recOpen = state.openRecords.has(key);
+        const sub = typeOf(t.table)?.sub || cfg?.sub;
+        const desc = sub && r[sub] && typeof r[sub] !== 'object' && r[sub] !== r.name ? r[sub] : '';
+        catRows.push(el('div', {
+          class: 'node' + (r.active === 'false' ? ' inactive' : '') + (state.selectedKey === key ? ' selected' : ''),
+          style: pad(2), title: `${r.name}\nUpdated ${r.sys_updated_on || ''}`,
+          onclick: () => {
+            state.selectedKey = key;
+            if (multi) { recOpen ? state.openRecords.delete(key) : state.openRecords.add(key); renderTree(); }
+            else openFile(t.table, r.sys_id, r.name);
+          },
+          ondblclick: () => { if (multi) openForm(t.table, r.sys_id, r.name); },
         },
-      },
-      el('span', { class: 'twistie' + (recOpen ? ' open' : '') }, multi ? icon('chevron-right') : null),
-      multi ? el('span', { class: 'lmark multi' }, t.fields.length) : langIcon(langOf(t.table, t.fields[0])),
-      el('span', { class: 'label' }, r.name || '(no name)'),
-      desc ? el('span', { class: 'desc' }, desc) : null));
-      if (multi && recOpen) {
-        for (const f of t.fields) {
-          const fkey = `${key}:${f}`;
-          out.push(el('div', { class: 'node' + (state.selectedKey === fkey ? ' selected' : ''), style: pad(2),
-            onclick: () => { state.selectedKey = fkey; openRecord(t.table, r.sys_id, f, r.name); } },
-          el('span', { class: 'twistie' }), langIcon(langOf(t.table, f)), el('span', { class: 'label' }, f)));
+        el('span', { class: 'twistie' + (recOpen ? ' open' : '') }, multi ? icon('chevron-right') : null),
+        multi ? el('span', { class: 'lmark multi' }, cfg.fields.length) : cfg ? langIcon(langOf(t.table, cfg.fields[0])) : icon('symbol-field', 'fmark'),
+        el('span', { class: 'label' }, r.name || '(no name)'),
+        desc ? el('span', { class: 'desc' }, desc) : null));
+        if (multi && recOpen) {
+          catRows.push(el('div', { class: 'node' + (state.selectedKey === `${key}:form` ? ' selected' : ''), style: pad(3),
+            onclick: () => { state.selectedKey = `${key}:form`; openForm(t.table, r.sys_id, r.name); } },
+          el('span', { class: 'twistie' }), icon('symbol-field', 'fmark'), el('span', { class: 'label' }, 'Record')));
+          for (const f of cfg.fields) {
+            const fkey = `${key}:${f}`;
+            catRows.push(el('div', { class: 'node' + (state.selectedKey === fkey ? ' selected' : ''), style: pad(3),
+              onclick: () => { state.selectedKey = fkey; openRecord(t.table, r.sys_id, f, r.name); } },
+            el('span', { class: 'twistie' }), langIcon(langOf(t.table, f)), el('span', { class: 'label' }, f)));
+          }
         }
       }
     }
+    if (filter && !catRows.length) continue;
+    out.push(el('div', { class: 'node cat', style: pad(0), role: 'treeitem',
+      onclick: () => { state.catClosed.has(c.id) ? state.catClosed.delete(c.id) : state.catClosed.add(c.id); localStorage.setItem('catClosed', JSON.stringify([...state.catClosed])); renderTree(); } },
+    el('span', { class: 'twistie' + (catOpen ? ' open' : '') }, icon('chevron-right')),
+    icon(c.icon || 'folder', 'cat-icon'),
+    el('span', { class: 'label' }, c.label),
+    scoped ? el('span', { class: 'count' }, catCount) : null));
+    if (catOpen) out.push(...catRows);
   }
-  if (filter && !out.length) out.push(el('div', { class: 'tree-msg' }, 'No loaded records match. Expand a folder to load it, or use ⌘P to search the instance.'));
+  if (scoped && !out.length && !filter) out.push(el('div', { class: 'tree-msg' }, 'This application has no files yet.'),
+    el('div', { class: 'tree-msg' }, el('button', { class: 'empty-cta', onclick: () => commands.newRecord() }, 'Create application file')));
+  if (state.app?.truncated) out.push(el('div', { class: 'tree-msg' }, `Showing the first ${state.app.total} files.`));
+  if (filter && !out.length) out.push(el('div', { class: 'tree-msg' }, scoped ? 'No files match.' : 'No loaded files match. Expand a type to load it, or use ⌘P to search the instance.'));
   tree.replaceChildren(...out);
 }
 
@@ -401,6 +487,8 @@ const tabId = (table, sysId, field) => `${table}:${sysId}:${field}`;
 
 async function openRecord(table, sysId, field, name, opts = {}) {
   if (!state.conn) return;
+  field ||= cfgOf(table)?.fields[0];
+  if (!field) { openForm(table, sysId, name); return; }
   const id = tabId(table, sysId, field);
   let tab = state.tabs.find((t) => t.id === id);
   if (!tab) {
@@ -409,12 +497,13 @@ async function openRecord(table, sysId, field, name, opts = {}) {
     try { rec = await sn.get(table, sysId, [field]); } catch (err) { reportError(`Could not open ${name || sysId}`, err); return; }
     tab = state.tabs.find((t) => t.id === id); // opened meanwhile by a double click
     if (!tab) {
-      const lang = langOf(table, field);
+      const lang = opts.lang || langOf(table, field);
       const ext = { javascript: 'js', xml: 'xml', html: 'html', scss: 'scss' }[lang] || 'txt';
       const uri = monaco.Uri.parse(`sn://${table}/${sysId}/${field}.${ext}`);
       monaco.editor.getModel(uri)?.dispose();
       const model = monaco.editor.createModel(rec[field] || '', lang, uri);
-      tab = { id, kind: 'record', table, sysId, field, name: rec.name || name || sysId, updatedOn: rec.sys_updated_on, updatedBy: rec.sys_updated_by, model };
+      const fields = cfgOf(table)?.fields || opts.fields || [field];
+      tab = { id, kind: 'record', table, sysId, field, fields, lang, name: rec.name || name || sysId, updatedOn: rec.sys_updated_on, updatedBy: rec.sys_updated_by, model };
       tab.saved = model.getAlternativeVersionId();
       model.onDidChangeContent(() => renderTabs());
       state.tabs.push(tab);
@@ -473,6 +562,7 @@ async function closeTab(tab) {
     const r = await sn.confirm(`Save changes to “${tab.name}” (${tab.field})?`, 'Your changes will be lost if you don’t save them.', ['Save', 'Don’t Save', 'Cancel']);
     if (r === 2) return false;
     if (r === 0 && !(await saveTab(tab))) return false;
+    if (r === 1 && formOf(tab)) formOf(tab).changes = {};
   }
   const i = state.tabs.indexOf(tab);
   state.tabs.splice(i, 1);
@@ -489,7 +579,7 @@ async function closeTab(tab) {
   return true;
 }
 async function closeRecordTabs() {
-  for (const t of state.tabs.filter((x) => x.kind === 'record')) if (!(await closeTab(t))) return false;
+  for (const t of state.tabs.filter((x) => x.kind === 'record' || x.kind === 'form')) if (!(await closeTab(t))) return false;
   return true;
 }
 
@@ -497,14 +587,14 @@ function renderTabs() {
   $('#tabs').replaceChildren(...state.tabs.map((t) =>
     el('div', {
       class: 'tab' + (t === state.active ? ' active' : '') + (isDirty(t) ? ' dirty' : ''), role: 'tab',
-      title: t.kind === 'record' ? `${cfgOf(t.table)?.label} › ${t.name} › ${t.field}` : t.name,
+      title: t.kind === 'record' ? `${typeLabel(t.table)} › ${t.name} › ${t.field}` : t.kind === 'form' ? `${typeLabel(t.table)} › ${t.name}` : t.name,
       onclick: () => activate(t),
       onauxclick: (e) => { if (e.button === 1) closeTab(t); },
     },
     t.kind === 'bg' ? el('span', { class: 'lmark run' }, '▶') : t.kind === 'rest' ? el('span', { class: 'lmark api' }, 'API')
       : t.kind === 'resp' ? el('span', { class: 'lmark api' }, '{ }') : t.icon ? icon(t.icon) : langIcon(t.model.getLanguageId()),
     el('span', { class: 'name' }, t.name),
-    t.kind === 'record' && cfgOf(t.table)?.fields.length > 1 ? el('span', { class: 'field' }, t.field) : null,
+    t.kind === 'record' && t.fields?.length > 1 ? el('span', { class: 'field' }, t.field) : null,
     el('span', { class: 'close', title: 'Close (⌘W)', onclick: (e) => { e.stopPropagation(); closeTab(t); } }, icon('close')))));
   $('#tabs .tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
@@ -513,12 +603,11 @@ function renderBreadcrumbs() {
   const t = state.active;
   const bc = $('#breadcrumbs');
   if (!t || t.kind !== 'record') { bc.replaceChildren(); return; }
-  const cfg = cfgOf(t.table);
   bc.replaceChildren(
-    el('span', {}, cfg?.label || t.table), icon('chevron-right'),
+    el('span', {}, typeLabel(t.table)), icon('chevron-right'),
     el('span', {}, t.name), icon('chevron-right'),
-    ...(cfg?.fields || [t.field]).map((f) =>
-      el('span', { class: 'chip' + (f === t.field ? ' active' : ''), onclick: () => openRecord(t.table, t.sysId, f, t.name) }, f)),
+    ...(t.fields || [t.field]).map((f) =>
+      el('span', { class: 'chip' + (f === t.field ? ' active' : ''), onclick: () => openRecord(t.table, t.sysId, f, t.name, { fields: t.fields, lang: f === t.field ? t.lang : undefined }) }, f)),
     el('span', { class: 'updated' }, `Updated ${t.updatedOn} by ${t.updatedBy || '?'}`));
 }
 
@@ -529,7 +618,7 @@ function renderActions() {
   if (t.kind === 'bg') {
     const s = state.conn?.scopes.find((x) => x.sys_id === state.scope);
     box.replaceChildren(
-      el('span', { class: 'muted small', title: 'Change it with the scope picker in the Explorer' }, `in ${s ? s.scope : 'global'}`),
+      el('span', { class: 'muted small', title: 'Change it with Switch application (⇧⌘O)' }, `in ${s ? s.scope : 'global'}`),
       el('button', { class: 'run', title: 'Run (⌘↵)', onclick: runBackground, disabled: !state.conn }, icon('play'), 'Run'));
   } else if (t.kind === 'rest') {
     box.replaceChildren(
@@ -549,38 +638,50 @@ function renderActions() {
 }
 
 async function saveTab(tab = state.active) {
-  if (!tab || tab.kind !== 'record') return true;
+  if (!tab || (tab.kind !== 'record' && tab.kind !== 'form')) return true;
   if (!isDirty(tab)) { setStatus('No changes to save'); return true; }
-  const content = tab.model.getValue();
-  const version = tab.model.getAlternativeVersionId();
+  const form = formOf(tab);
+  const values = { ...(form?.changes || {}) };
+  const scriptDirty = tab.kind === 'record' && tab.model.getAlternativeVersionId() !== tab.saved;
+  const version = scriptDirty ? tab.model.getAlternativeVersionId() : null;
+  if (scriptDirty) values[tab.field] = tab.model.getValue();
+  const updatedOn = tab.updatedOn || form?.record.sys_updated_on?.value;
   setStatus(`Saving ${tab.name}…`, 'busy');
   try {
-    let r = await sn.save(tab.table, tab.sysId, tab.field, content, tab.updatedOn, false);
+    let r = await sn.studio.saveFields(tab.table, tab.sysId, values, updatedOn, false);
     if (r.conflict) {
       setStatus('');
       const c = await sn.confirm(`“${tab.name}” changed on the instance`,
-        `${r.serverUpdatedBy} updated it at ${r.serverUpdatedOn}, after you opened it (${tab.updatedOn}). Saving now overwrites their change to this field.`,
+        `${r.serverUpdatedBy} updated it at ${r.serverUpdatedOn}, after you opened it (${updatedOn}). Saving now overwrites their change to ${Object.keys(values).length > 1 ? 'these fields' : 'this field'}.`,
         ['Overwrite', 'Cancel']);
       if (c !== 0) return false;
-      r = await sn.save(tab.table, tab.sysId, tab.field, content, tab.updatedOn, true);
+      r = await sn.studio.saveFields(tab.table, tab.sysId, values, updatedOn, true);
     }
-    tab.saved = version;
+    if (scriptDirty) tab.saved = version;
     for (const t of state.tabs) if (t.table === tab.table && t.sysId === tab.sysId) { t.updatedOn = r.sys_updated_on; t.updatedBy = state.conn.profile.username; }
+    if (form) {
+      for (const [k, v] of Object.entries(form.changes)) form.record[k] = { value: v, display: form.displays?.[k] ?? v };
+      form.changes = {}; form.displays = {};
+      form.record.sys_updated_on = { value: r.sys_updated_on, display: r.sys_updated_on };
+    }
     renderTabs(); renderBreadcrumbs();
     setStatus(r.updateSet?.name ? `Saved ${tab.name} → update set “${r.updateSet.name}”` : `Saved ${tab.name}`, 'ok');
-    runHooks('save', tab, r);
+    runHooks('save', tab, r, values);
     return true;
   } catch (err) { reportError(`Save failed for ${tab.name}`, err); return false; }
 }
 
 async function reloadTab(tab) {
-  if (isDirty(tab) && (await sn.confirm(`Discard your changes to “${tab.name}”?`, 'The script is reloaded from the instance.', ['Discard & reload', 'Cancel'])) !== 0) return;
+  if (isDirty(tab) && (await sn.confirm(`Discard your changes to “${tab.name}”?`, 'The file is reloaded from the instance.', ['Discard & reload', 'Cancel'])) !== 0) return;
+  delete state.forms[`${tab.table}:${tab.sysId}`];
+  if (tab.kind === 'form') { runHooks('reload', tab); setStatus('Reloaded', 'ok'); return; }
   try {
     const rec = await sn.get(tab.table, tab.sysId, [tab.field]);
     tab.model.setValue(rec[tab.field] || '');
     tab.saved = tab.model.getAlternativeVersionId();
     tab.updatedOn = rec.sys_updated_on; tab.updatedBy = rec.sys_updated_by;
     renderTabs(); renderBreadcrumbs(); setStatus('Reloaded', 'ok');
+    runHooks('reload', tab);
   } catch (err) { reportError('Reload failed', err); }
 }
 
@@ -731,17 +832,16 @@ function wire() {
   $('#btn-quickopen').addEventListener('click', openQuickOpen);
   $('#cmdbar').addEventListener('click', openQuickOpen);
   $('#btn-refresh').addEventListener('click', () => {
+    if (isScoped()) { loadExplorer(true); return; }
     for (const [table, n] of Object.entries(state.tree)) { n.loaded = false; if (n.open) loadTable(table); }
     renderTree();
   });
-  $('#btn-collapse').addEventListener('click', () => { Object.values(state.tree).forEach((n) => (n.open = false)); state.openRecords.clear(); renderTree(); });
-  $('#tree-filter').addEventListener('input', debounce((e) => { state.filter = e.target.value.trim(); renderTree(); }, 120));
-  $('#scope-select').addEventListener('change', (e) => {
-    state.scope = e.target.value;
-    localStorage.setItem(`scope:${state.conn.profile.id}`, state.scope);
-    for (const [table, n] of Object.entries(state.tree)) { n.loaded = false; n.rows = []; if (n.open) loadTable(table); }
-    renderTree(); updateScopeStatus();
+  $('#btn-collapse').addEventListener('click', () => {
+    Object.values(state.tree).forEach((n) => (n.open = false)); state.openRecords.clear();
+    state.catClosed = new Set(state.categories.map((c) => c.id).concat('other')); localStorage.setItem('catClosed', JSON.stringify([...state.catClosed]));
+    renderTree();
   });
+  $('#tree-filter').addEventListener('input', debounce((e) => { state.filter = e.target.value.trim(); renderTree(); }, 120));
   $('#search-form').addEventListener('submit', runSearch);
   $('#btn-clear-output').addEventListener('click', () => $('#output').replaceChildren());
   $('#btn-close-panel').addEventListener('click', () => showPanel(false));
@@ -775,6 +875,8 @@ async function init() {
   wire();
   try {
     state.tables = await sn.tables();
+    state.categories = await sn.fileTypes();
+    state.fileTypes = state.categories.flatMap((c) => c.types.map((t) => ({ display: 'name', ...t, category: c.id })));
     renderSearchTables(); renderTree(); renderWelcome();
     await loadMonaco();
     await refreshProfiles();

@@ -203,7 +203,7 @@ $('#sync-choose').addEventListener('click', async () => {
 $('#sync-reveal').addEventListener('click', () => sn.sync.open().catch((err) => reportError('Could not open folder', err)));
 $('#sync-pull').addEventListener('click', async () => {
   const scope = state.scope, label = scopeLabel();
-  if (!scope && (await sn.confirm('Pull scripts from every scope?', 'No scope is picked in the Library, so this downloads every script on the instance (up to 1000 per type). Pick a scope in the Library to pull just one application.', ['Pull everything', 'Cancel'])) !== 0) return;
+  if (!scope && (await sn.confirm('Pull scripts from every scope?', '“All applications” is selected, so this downloads every script on the instance (up to 1000 per type). Switch to one application (⇧⌘O) to pull just its scripts.', ['Pull everything', 'Cancel'])) !== 0) return;
   setStatus('Pulling scripts…', 'busy');
   try {
     const r = await sn.sync.pull(scope);
@@ -407,7 +407,7 @@ $('#new-form').addEventListener('submit', async (e) => {
   finally { btn.disabled = false; }
 });
 commands.newRecord = openNewRecord;
-$('#btn-new-record').addEventListener('click', openNewRecord);
+$('#btn-new-record').addEventListener('click', () => commands.newRecord());
 
 // ---------------------------------------------------------------- API explorer
 const REST_DEFAULT = `# API explorer. Put the cursor in a request and press ⌘↵ (or Send).

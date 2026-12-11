@@ -10,9 +10,10 @@
 <body>
   <header id="titlebar">
     <div class="brand"><span class="mark" aria-hidden="true"></span><span>SN <b>Editor</b></span></div>
+    <button id="app-chip" class="app-chip" title="Switch application (⇧⌘O)" hidden></button>
     <nav id="nav" aria-label="Views">
-      <button data-view="explorer" class="active" title="Library (⇧⌘E)"><i class="codicon codicon-library"></i><span>Library</span></button>
-      <button data-view="search" title="Find in scripts (⇧⌘F)"><i class="codicon codicon-search"></i><span>Find</span></button>
+      <button data-view="explorer" class="active" title="Application explorer (⇧⌘E)"><i class="codicon codicon-files"></i><span>Explorer</span></button>
+      <button data-view="search" title="Code search (⇧⌘F)"><i class="codicon codicon-search"></i><span>Code Search</span></button>
       <button id="act-bg" title="Script runner (⇧⌘B)"><i class="codicon codicon-play-circle"></i><span>Run</span></button>
       <button id="act-api" title="API explorer (⇧⌘A)"><i class="codicon codicon-globe"></i><span>API</span></button>
       <button id="act-health" title="Instance health (⇧⌘M)"><i class="codicon codicon-pulse"></i><span>Health</span></button>
@@ -30,24 +31,24 @@
       <!-- Explorer -->
       <section class="view active" data-view="explorer">
         <div class="view-header">
-          <span>Library</span>
+          <span>Application Explorer</span>
           <span class="actions">
-            <button id="btn-new-record" title="New record (⌘N)"><i class="codicon codicon-new-file"></i></button>
-            <button id="btn-quickopen" title="Go to record (⌘P)"><i class="codicon codicon-go-to-file"></i></button>
+            <button id="btn-new-record" title="Create application file (⌘N)"><i class="codicon codicon-new-file"></i></button>
+            <button id="btn-quickopen" title="Go to file (⌘P)"><i class="codicon codicon-go-to-file"></i></button>
             <button id="btn-refresh" title="Refresh"><i class="codicon codicon-refresh"></i></button>
             <button id="btn-collapse" title="Collapse all"><i class="codicon codicon-collapse-all"></i></button>
           </span>
         </div>
         <div class="view-controls">
-          <select id="scope-select" title="Application scope"><option value="">All scopes</option></select>
-          <input id="tree-filter" type="search" placeholder="Filter loaded records" spellcheck="false" />
+          <button id="app-btn" class="app-btn" title="Switch application (⇧⌘O)" hidden></button>
+          <input id="tree-filter" type="search" placeholder="Filter navigator" spellcheck="false" />
         </div>
         <div id="tree" class="scroll" role="tree"></div>
       </section>
 
       <!-- Search -->
       <section class="view" data-view="search">
-        <div class="view-header"><span>Find in scripts</span></div>
+        <div class="view-header"><span>Code Search</span></div>
         <div class="view-controls">
           <form id="search-form">
             <input id="search-input" type="search" placeholder="Search script contents (Enter)" spellcheck="false" />
@@ -85,7 +86,7 @@
           </div>
           <div class="card">
             <div class="card-title"><i class="codicon codicon-folder-opened"></i> Folder sync</div>
-            <p class="muted small">Pull scripts into a folder (to use Git or another editor), then push your edits back. Pulls use the scope picked in the Library.</p>
+            <p class="muted small">Pull scripts into a folder (to use Git or another editor), then push your edits back. Pulls use the current application.</p>
             <div id="sync-folder" class="sync-folder muted small"></div>
             <div class="row wrap">
               <button id="sync-choose" class="soft"><i class="codicon codicon-folder"></i> Choose folder</button>
@@ -129,17 +130,22 @@
         <div id="editor-actions"></div>
       </div>
       <div id="breadcrumbs"></div>
+      <div id="record-form" hidden></div>
       <div id="editor-host">
         <div id="editor"></div>
         <div id="health" class="page" hidden></div>
+        <div id="form-page" class="page" hidden></div>
         <div id="welcome">
           <div class="hero-mark" aria-hidden="true"></div>
           <h1>SN <b>Editor</b></h1>
-          <p class="muted">Write, run and ship ServiceNow scripts.</p>
+          <p class="muted">Build, run and ship ServiceNow applications.</p>
+          <div id="welcome-app"></div>
           <dl>
-            <dt>Go to record</dt><dd><kbd>⌘</kbd><kbd>P</kbd></dd>
+            <dt>Create application file</dt><dd><kbd>⌘</kbd><kbd>N</kbd></dd>
+            <dt>Switch application</dt><dd><kbd>⇧</kbd><kbd>⌘</kbd><kbd>O</kbd></dd>
+            <dt>Go to file</dt><dd><kbd>⌘</kbd><kbd>P</kbd></dd>
             <dt>Save to instance</dt><dd><kbd>⌘</kbd><kbd>S</kbd></dd>
-            <dt>Search scripts</dt><dd><kbd>⇧</kbd><kbd>⌘</kbd><kbd>F</kbd></dd>
+            <dt>Code search</dt><dd><kbd>⇧</kbd><kbd>⌘</kbd><kbd>F</kbd></dd>
             <dt>Script runner</dt><dd><kbd>⇧</kbd><kbd>⌘</kbd><kbd>B</kbd></dd>
             <dt>Run script</dt><dd><kbd>⌘</kbd><kbd>Enter</kbd></dd>
             <dt>Toggle console</dt><dd><kbd>⌘</kbd><kbd>J</kbd></dd>
@@ -300,5 +306,6 @@
   <script src="devtools.js"></script>
   <script src="monitor.js"></script>
   <script src="updates.js"></script>
+  <script src="studio.js"></script>
 </body>
 </html>

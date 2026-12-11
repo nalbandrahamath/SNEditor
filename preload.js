@@ -27,6 +27,16 @@ contextBridge.exposeInMainWorld('sn', {
   health: (minutes) => call('sn:health', minutes),
   create: (table, opts) => call('sn:create', table, opts),
   templates: () => call('sn:templates'),
+  fileTypes: () => call('meta:filetypes'),
+  studio: {
+    apps: () => call('sn:apps'),
+    setApp: (id) => call('sn:setApp', id),
+    createApp: (o) => call('sn:createApp', o),
+    files: (scope) => call('sn:appFiles', scope),
+    schema: (table) => call('sn:schema', table),
+    record: (table, sysId) => call('sn:record', table, sysId),
+    saveFields: (table, sysId, values, expected, force) => call('sn:saveFields', table, sysId, values, expected, force),
+  },
   logs: (opts) => call('sn:logs', opts),
   rest: (method, path, headers, body) => call('sn:rest', method, path, headers, body),
   updateSets: {

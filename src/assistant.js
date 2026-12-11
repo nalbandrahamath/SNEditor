@@ -37,11 +37,12 @@ async function refreshAiMeta() {
 function editorContext() {
   if (!state.conn) return 'Not connected to an instance.';
   const scope = state.conn.scopes.find((s) => s.sys_id === state.scope);
-  const lines = [`Instance: ${state.conn.instance} (user ${state.conn.user})`, `Application scope: ${scope ? `${scope.name} (${scope.scope})` : 'all / global'}`];
+  const lines = [`Instance: ${state.conn.instance} (user ${state.conn.user})`, `Application (Studio): ${state.scope === '' ? 'all applications' : scope ? `${scope.name} (${scope.scope})` : 'Global'}`];
   const t = state.active;
   if (t?.kind === 'record') {
     lines.push(`Active tab: ${cfgOf(t.table)?.label || t.table} "${t.name}" — table ${t.table}, sys_id ${t.sysId}, field ${t.field}, ${t.model.getLineCount()} lines${isDirty(t) ? ', has unsaved changes' : ''}`);
   } else if (t?.kind === 'bg') lines.push(`Active tab: Script Runner (background script scratchpad, ${t.model.getLineCount()} lines)`);
+  else if (t?.kind === 'form') lines.push(`Active tab: ${typeLabel(t.table)} form "${t.name}" — table ${t.table}, sys_id ${t.sysId} (read its fields with query_records)`);
   else if (t?.kind === 'monitor') lines.push('Active tab: Instance health dashboard (use check_instance_health for the numbers)');
   else lines.push('Active tab: none');
   const sel = editor?.getSelection();

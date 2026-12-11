@@ -12,16 +12,20 @@ const id = () => crypto.randomBytes(16).toString('hex');
 
 const ADMIN = id();
 const DEFAULT_SET = id();
+const HR = id();
 const scopes = [
-  { sys_id: 'global', scope: 'global', name: 'Global' },
-  { sys_id: 'a1', scope: 'x_acme_hr', name: 'Acme HR' },
+  { sys_id: 'global', scope: 'global', name: 'Global', sys_class_name: 'sys_scope' },
+  { sys_id: HR, scope: 'x_acme_hr', name: 'Acme HR', version: '1.2.0', vendor: 'Acme', sys_class_name: 'sys_app', short_description: 'Case management for HR' },
+  { sys_id: id(), scope: 'x_acme_fleet', name: 'Fleet Tracker', version: '0.3.0', vendor: 'Acme', sys_class_name: 'sys_app' },
+  { sys_id: id(), scope: 'sn_hr_core', name: 'Human Resources: Core', version: '27.1.4', vendor: 'ServiceNow', sys_class_name: 'sys_store_app' },
+  { sys_id: id(), scope: 'sn_itsm_roles', name: 'ITSM Roles', version: '3.0.1', vendor: 'ServiceNow', sys_class_name: 'sys_store_app' },
 ];
 const db = {
   sys_user: [{ sys_id: ADMIN, user_name: 'admin', name: 'System Administrator' }],
   sys_scope: scopes,
   sys_script_include: [
     { name: 'IncidentUtils', sys_scope: 'global', active: 'true', script: "var IncidentUtils = Class.create();\nIncidentUtils.prototype = {\n\tinitialize: function() {},\n\n\tgetOpenCount: function(callerId) {\n\t\tvar ga = new GlideAggregate('incident');\n\t\tga.addQuery('caller_id', callerId);\n\t\tga.addActiveQuery();\n\t\tga.addAggregate('COUNT');\n\t\tga.query();\n\t\treturn ga.next() ? parseInt(ga.getAggregate('COUNT'), 10) : 0;\n\t},\n\n\ttype: 'IncidentUtils'\n};\n" },
-    { name: 'HRCaseHelper', sys_scope: 'a1', active: 'true', script: "var HRCaseHelper = Class.create();\nHRCaseHelper.prototype = {\n\tinitialize: function() {},\n\ttype: 'HRCaseHelper'\n};\n" },
+    { name: 'HRCaseHelper', sys_scope: HR, active: 'true', script: "var HRCaseHelper = Class.create();\nHRCaseHelper.prototype = {\n\tinitialize: function() {},\n\ttype: 'HRCaseHelper'\n};\n" },
   ],
   sys_script: [
     { name: 'Set priority from impact', collection: 'incident', sys_scope: 'global', active: 'true', script: "(function executeRule(current, previous /*null when async*/) {\n\tif (current.impact == 1 && current.urgency == 1) {\n\t\tcurrent.priority = 1;\n\t}\n})(current, previous);\n" },
@@ -39,7 +43,7 @@ const db = {
   sys_update_set: [
     { sys_id: DEFAULT_SET, name: 'Default', state: 'in progress', application: 'global', description: 'Default update set' },
     { name: 'STRY0012 Priority fixes', state: 'in progress', application: 'global', description: '' },
-    { name: 'HR onboarding', state: 'in progress', application: 'a1', description: '' },
+    { name: 'HR onboarding', state: 'in progress', application: HR, description: '' },
     { name: 'Old release', state: 'complete', application: 'global', description: '' },
   ],
   sys_user_preference: [],
@@ -47,9 +51,83 @@ const db = {
   sys_update_version: [],
   syslog: [],
 };
+// ---- Studio: application files of Acme HR, table definitions and the data dictionary ----
+const MENU = id();
+Object.assign(db, {
+  sys_db_object: [],
+  sys_dictionary: [],
+  sys_choice: [],
+  sys_user_role: [{ name: 'x_acme_hr.manager', description: 'Manages HR cases', elevated_privilege: 'false', sys_scope: HR }],
+  sys_security_acl: [{ name: 'x_acme_hr_case', operation: 'read', type: 'record', active: 'true', admin_overrides: 'true', advanced: 'true', description: 'HR managers read cases', sys_scope: HR, script: "answer = gs.hasRole('x_acme_hr.manager');\n" }],
+  sys_app_application: [{ sys_id: MENU, title: 'HR Cases', order: '100', active: 'true', sys_scope: HR }],
+  sys_app_module: [{ title: 'All Cases', application: MENU, order: '100', link_type: 'LIST', name: 'x_acme_hr_case', active: 'true', sys_scope: HR }],
+  sysevent_register: [{ event_name: 'x_acme_hr.case.created', table: 'x_acme_hr_case', fired_by: 'Business rule', sys_scope: HR }],
+  sysevent_script_action: [{ name: 'Notify HR manager', event_name: 'x_acme_hr.case.created', order: '100', active: 'true', sys_scope: HR, script: "var mgr = event.parm1;\ngs.info('New HR case for ' + mgr);\n" }],
+  sys_atf_test: [{ name: 'Create HR case', active: 'true', description: 'Opens the form and submits a case', sys_scope: HR }],
+  sys_report: [{ title: 'Open HR cases by state', sys_scope: HR }],
+});
+db.sys_properties_seed = [{ name: 'x_acme_hr.max_open_cases', type: 'integer', value: '25', description: 'Most open cases per agent', sys_scope: HR }];
+db.sys_script.push({ name: 'Set case defaults', collection: 'x_acme_hr_case', when: 'before', order: '100', action_insert: 'true', active: 'true', advanced: 'true', sys_scope: HR, script: "(function executeRule(current, previous /*null when async*/) {\n\tif (current.state.nil()) current.state = 'new';\n\tgs.eventQueue('x_acme_hr.case.created', current, current.assigned_to);\n})(current, previous);\n" });
+db.sys_script_client.push({ name: 'Warn on reassign', table: 'x_acme_hr_case', type: 'onChange', field_name: 'assigned_to', ui_type: '10', active: 'true', sys_scope: HR, script: "function onChange(control, oldValue, newValue, isLoading) {\n\tif (isLoading || newValue === '') return;\n\tg_form.addInfoMessage('Case reassigned');\n}\n" });
+
+// Field definitions: [element, label, type, extra]. Every file table extends sys_metadata.
+const STR = (n, l, max = 100) => [n, l, 'string', { max_length: String(max) }];
+const BOOL = (n, l) => [n, l, 'boolean'];
+const CH = (n, l, choices) => [n, l, 'choice', { choice: '1', choices }];
+const REFF = (n, l, ref, extra = {}) => [n, l, 'reference', { reference: ref, ...extra }];
+const DICT = {
+  sys_metadata: [REFF('sys_scope', 'Application', 'sys_scope', { read_only: 'true' }), ['sys_updated_on', 'Updated', 'glide_date_time', { read_only: 'true' }], STR('sys_updated_by', 'Updated by'),
+    ['sys_created_on', 'Created', 'glide_date_time', { read_only: 'true' }], STR('sys_created_by', 'Created by'), STR('sys_name', 'Display name', 255), ['sys_class_name', 'Class', 'sys_class_name']],
+  sys_script_include: [STR('name', 'Name'), STR('api_name', 'API Name'), BOOL('client_callable', 'Client callable'), BOOL('active', 'Active'),
+    CH('access', 'Accessible from', [['public', 'All application scopes'], ['package_private', 'This application scope only']]), STR('description', 'Description', 4000), ['script', 'Script', 'script_plain']],
+  sys_script: [STR('name', 'Name'), ['collection', 'Table', 'table_name', { mandatory: 'true' }], BOOL('active', 'Active'), BOOL('advanced', 'Advanced'),
+    CH('when', 'When', [['before', 'before'], ['after', 'after'], ['async', 'async'], ['display', 'display']]), ['order', 'Order', 'integer'],
+    BOOL('action_insert', 'Insert'), BOOL('action_update', 'Update'), BOOL('action_delete', 'Delete'), BOOL('action_query', 'Query'),
+    ['filter_condition', 'Filter Conditions', 'conditions'], STR('condition', 'Condition', 254), STR('description', 'Description', 4000), ['script', 'Script', 'script']],
+  sys_script_client: [STR('name', 'Name'), ['table', 'Table', 'table_name'], CH('ui_type', 'UI Type', [['0', 'Desktop'], ['1', 'Mobile / Service Portal'], ['10', 'All']]),
+    CH('type', 'Type', [['onLoad', 'onLoad'], ['onChange', 'onChange'], ['onSubmit', 'onSubmit'], ['onCellEdit', 'onCellEdit']]), ['field_name', 'Field name', 'field_name'],
+    BOOL('active', 'Active'), BOOL('global', 'Global'), BOOL('isolate_script', 'Isolate script'), STR('description', 'Description', 4000), ['script', 'Script', 'script_client']],
+  sys_ui_page: [STR('name', 'Name'), CH('category', 'Category', [['general', 'General'], ['htmleditor', 'HTML Editor'], ['kb', 'Knowledge Base']]), STR('description', 'Description', 4000), BOOL('direct', 'Direct'),
+    ['html', 'HTML', 'html_script'], ['client_script', 'Client script', 'script'], ['processing_script', 'Processing script', 'script']],
+  sp_widget: [STR('name', 'Name'), STR('id', 'ID'), STR('description', 'Description', 4000), BOOL('public', 'Public'), STR('roles', 'Roles', 255), BOOL('has_preview', 'Has preview'),
+    ['template', 'Body HTML template', 'html_template'], ['css', 'CSS', 'css'], ['client_script', 'Client controller', 'script'], ['script', 'Server script', 'script'], ['link', 'Link function', 'script']],
+  sys_db_object: [STR('label', 'Label'), STR('name', 'Name', 80), REFF('super_class', 'Extends table', 'sys_db_object'), BOOL('is_extendable', 'Extensible'), BOOL('create_access_controls', 'Create access controls'),
+    REFF('user_role', 'User role', 'sys_user_role'), CH('access', 'Accessible from', [['public', 'All application scopes'], ['package_private', 'This application scope only']])],
+  sys_properties: [STR('name', 'Name', 100), STR('description', 'Description', 512), CH('type', 'Type', [['string', 'string'], ['integer', 'integer'], ['boolean', 'true | false'], ['choicelist', 'choice list'], ['password2', 'password2']]),
+    STR('value', 'Value', 4000), STR('choices', 'Choices', 512), BOOL('is_private', 'Private'), STR('read_roles', 'Read roles', 255), STR('write_roles', 'Write roles', 255)],
+  sys_user_role: [STR('name', 'Name'), STR('description', 'Description', 1000), BOOL('elevated_privilege', 'Elevated privilege'), REFF('assignable_by', 'Assignable by', 'sys_user_role')],
+  sys_security_acl: [CH('type', 'Type', [['record', 'record'], ['ui_page', 'ui_page'], ['client_callable_script_include', 'client_callable_script_include']]),
+    CH('operation', 'Operation', [['read', 'read'], ['write', 'write'], ['create', 'create'], ['delete', 'delete']]), STR('name', 'Name', 100), BOOL('active', 'Active'), BOOL('admin_overrides', 'Admin overrides'),
+    BOOL('advanced', 'Advanced'), STR('description', 'Description', 1000), ['condition', 'Condition', 'conditions'], ['script', 'Script', 'script']],
+  sys_app_application: [STR('title', 'Title'), ['order', 'Order', 'integer'], STR('roles', 'Roles', 255), BOOL('active', 'Active'), STR('hint', 'Hint', 255), STR('description', 'Description', 1000)],
+  sys_app_module: [STR('title', 'Title'), REFF('application', 'Application menu', 'sys_app_application'), ['order', 'Order', 'integer'],
+    CH('link_type', 'Link type', [['LIST', 'List of Records'], ['NEW', 'New Record'], ['DIRECT', 'URL (from Arguments:)'], ['SEPARATOR', 'Separator']]), ['name', 'Table', 'table_name'], ['filter', 'Filter', 'conditions'], STR('roles', 'Roles', 255), BOOL('active', 'Active'), STR('hint', 'Hint', 255)],
+  sysevent_register: [STR('event_name', 'Event name'), ['table', 'Table', 'table_name'], STR('fired_by', 'Fired by'), STR('queue', 'Queue', 40), STR('description', 'Description', 1000)],
+  sysevent_script_action: [STR('name', 'Name'), STR('event_name', 'Event name'), ['order', 'Order', 'integer'], BOOL('active', 'Active'), ['condition_script', 'Condition script', 'condition_string'], STR('description', 'Description', 1000), ['script', 'Script', 'script']],
+  sys_atf_test: [STR('name', 'Name'), BOOL('active', 'Active'), STR('description', 'Description', 4000)],
+  sys_report: [STR('title', 'Title'), ['table', 'Table', 'table_name'], CH('type', 'Type', [['bar', 'Bar'], ['pie', 'Pie'], ['list', 'List']])],
+  x_acme_hr_case: [STR('number', 'Number', 40), STR('short_description', 'Short description', 160), CH('state', 'State', [['new', 'New'], ['work', 'Work in progress'], ['closed', 'Closed']]), REFF('assigned_to', 'Assigned to', 'sys_user')],
+};
+const LABELS = { sys_metadata: 'Application File', sys_script_include: 'Script Include', sys_script: 'Business Rule', sys_script_client: 'Client Script', sys_ui_page: 'UI Page', sp_widget: 'Widget',
+  sys_db_object: 'Table', sys_properties: 'System Property', sys_user_role: 'Role', sys_security_acl: 'Access Control', sys_app_application: 'Application Menu', sys_app_module: 'Module',
+  sysevent_register: 'Event Registration', sysevent_script_action: 'Script Action', sys_atf_test: 'Test', sys_report: 'Report', x_acme_hr_case: 'HR Case', sys_ui_action: 'UI Action', sys_ui_policy: 'UI Policy' };
+const META_ID = id();
+for (const [name, label] of Object.entries(LABELS)) {
+  db.sys_db_object.push({ sys_id: name === 'sys_metadata' ? META_ID : id(), name, label, super_class: name === 'sys_metadata' || name === 'x_acme_hr_case' ? '' : META_ID, sys_scope: name === 'x_acme_hr_case' ? HR : 'global', is_extendable: 'true', create_access_controls: 'false' });
+}
+for (const [table, defs] of Object.entries(DICT)) for (const [element, column_label, internal_type, extra = {}] of defs) {
+  const { choices, ...rest } = extra;
+  db.sys_dictionary.push({ name: table, element, column_label, internal_type, active: 'true', read_only: 'false', mandatory: 'false', choice: '0', max_length: '40', reference: '', ...rest });
+  (choices || []).forEach(([value, label], i) => db.sys_choice.push({ name: table, element, value, label, sequence: String(i), language: 'en', inactive: 'false' }));
+}
+const META_TABLES = [...new Set([...Object.keys(LABELS).filter((t) => !['sys_metadata', 'x_acme_hr_case'].includes(t)), 'sys_script_include', 'sys_script_client', 'sys_ui_action', 'sys_ui_script', 'sys_ui_policy',
+  'sys_script_fix', 'sysauto_script', 'sys_ws_operation', 'sys_script_email', 'sp_widget', 'sys_ui_macro'])];
+const displayOf = (r) => r.title || r.label || r.name || r.event_name || r.short_description || r.id || r.sys_id;
+const currentApp = () => db.sys_user_preference.find((p) => p.user === ADMIN && p.name === 'apps.current_app')?.value || 'global';
+
 const SCRIPT_TABLES = ['sys_script_include', 'sys_script', 'sys_script_client', 'sys_ui_action', 'sys_ui_script', 'sys_ui_policy', 'sys_script_fix',
   'sysauto_script', 'sys_ws_operation', 'sys_script_email', 'sys_ui_page', 'sp_widget'];
-const REF = { application: 'sys_scope', update_set: 'sys_update_set', sys_scope: 'sys_scope', user: 'sys_user' };
+const REF = { application: 'sys_scope', update_set: 'sys_update_set', sys_scope: 'sys_scope', user: 'sys_user', super_class: 'sys_db_object' };
 
 for (const rows of Object.values(db)) for (const r of rows) { r.sys_id ||= id(); r.sys_created_on ||= now(-3600); r.sys_updated_on ||= now(-3600); r.sys_updated_by ||= 'admin'; r.sys_created_by ||= 'admin'; }
 
@@ -64,7 +142,7 @@ function currentSet() {
   return db.sys_update_set.find((s) => s.sys_id === pref?.value) ? pref.value : DEFAULT_SET;
 }
 function capture(table, row, action, at = now()) {
-  if (!SCRIPT_TABLES.includes(table)) return;
+  if (!SCRIPT_TABLES.includes(table) && !META_TABLES.includes(table)) return;
   const name = `${table}_${row.sys_id}`;
   for (const v of db.sys_update_version) if (v.name === name) v.state = 'previous';
   db.sys_update_version.push({ sys_id: id(), name, state: 'current', action, sys_recorded_at: at, sys_created_on: at, sys_created_by: 'admin', source: currentSet(), payload: payload(table, row) });
@@ -107,7 +185,8 @@ db.syslog_transaction = [];
 db.incident = [];
 for (let i = 0; i < 1400; i++) addTransaction(Math.pow(Math.random(), 1.6) * 1440); // denser in the recent past
 setInterval(() => { addTransaction(0); if (db.syslog_transaction.length > 6000) db.syslog_transaction.splice(0, 500); }, 2000).unref();
-db.sys_properties = [{ name: 'glide.buildtag', value: 'glide-zurich-07-01-2025__patch2-11-20-2025' }, { name: 'instance_name', value: 'mockdev' }];
+db.sys_properties = [{ name: 'glide.buildtag', value: 'glide-zurich-07-01-2025__patch2-11-20-2025', sys_scope: 'global' }, { name: 'instance_name', value: 'mockdev', sys_scope: 'global' },
+  { name: 'glide.appcreator.company.code', value: 'acme', sys_scope: 'global' }, ...db.sys_properties_seed.map((r) => ({ sys_id: id(), sys_created_on: now(-3600), sys_updated_on: now(-3600), sys_updated_by: 'admin', ...r }))];
 db.sys_cluster_state = [
   { system_id: 'app128045.iad3.service-now.com:mockdev001', status: 'online', node_type: 'Application', schedulers: 'any', most_recent_message: '', sys_updated_on: ago(0.2) },
   { system_id: 'app128046.iad3.service-now.com:mockdev002', status: 'online', node_type: 'Application', schedulers: 'any', most_recent_message: 'Semaphore wait high', sys_updated_on: ago(0.5) },
@@ -184,7 +263,23 @@ http.createServer((req, res) => {
     const m = url.pathname.match(/^\/api\/now\/table\/(\w+)(?:\/(\w+))?$/);
     if (m) {
       const [, table, sysId] = m;
-      const rows = (db[table] ||= []);
+      // sys_app extends sys_scope; sys_metadata is every application file.
+      const rows = table === 'sys_app' ? db.sys_scope
+        : table === 'sys_metadata' ? META_TABLES.flatMap((t) => (db[t] || []).filter((r) => r.sys_scope).map((r) => ({ sys_id: r.sys_id, sys_class_name: t, sys_name: displayOf(r), sys_updated_on: r.sys_updated_on, sys_scope: r.sys_scope })))
+          : (db[table] ||= []);
+      const allValues = url.searchParams.get('sysparm_display_value') === 'all';
+      const out1 = (row) => {
+        if (!allValues) return pick(row, fields);
+        // Every dictionary field, as { value, display_value }.
+        const chain = [table, ...(db.sys_db_object.find((o) => o.name === table)?.super_class ? ['sys_metadata'] : [])];
+        const names = new Set([...Object.keys(row), ...db.sys_dictionary.filter((d) => chain.includes(d.name)).map((d) => d.element)]);
+        return Object.fromEntries([...names].map((f) => {
+          const v = row[f] ?? '';
+          const ref = db.sys_dictionary.find((d) => chain.includes(d.name) && d.element === f && d.internal_type === 'reference')?.reference;
+          const target = ref && (db[ref] || []).find((r) => r.sys_id === v);
+          return [f, { value: v, display_value: target ? displayOf(target) : v }];
+        }));
+      };
       const fields = url.searchParams.get('sysparm_fields');
       let data;
       try { data = body ? JSON.parse(body) : {}; } catch { return send(res, 400, { error: { message: 'Invalid JSON body' } }); }
@@ -197,13 +292,14 @@ http.createServer((req, res) => {
           Object.assign(row, data, { sys_updated_on: now(), sys_updated_by: 'admin' });
           capture(table, row, 'INSERT_OR_UPDATE');
         }
-        return send(res, 200, { result: pick(row, fields) });
+        return send(res, 200, { result: out1(row) });
       }
       if (req.method === 'POST') {
         if (table === 'sys_update_set' && !data.name) return send(res, 400, { error: { message: 'Name is mandatory' } });
         const row = Object.fromEntries(Object.entries(data).map(([k, v]) => [k, typeof v === 'boolean' ? String(v) : v]));
         Object.assign(row, { sys_id: id(), sys_created_on: now(), sys_updated_on: now(), sys_created_by: 'admin', sys_updated_by: 'admin' });
-        if (SCRIPT_TABLES.includes(table)) row.sys_scope ||= db.sys_update_set.find((s) => s.sys_id === currentSet())?.application || 'global';
+        if (SCRIPT_TABLES.includes(table) || META_TABLES.includes(table)) row.sys_scope ||= currentApp();
+        if (table === 'sys_app') Object.assign(row, { sys_class_name: 'sys_app', vendor: 'Acme' });
         rows.push(row);
         capture(table, row, 'INSERT_OR_UPDATE');
         return send(res, 201, { result: pick(row, fields) });
@@ -211,7 +307,7 @@ http.createServer((req, res) => {
       const q = url.searchParams.get('sysparm_query') || '';
       const limit = Number(url.searchParams.get('sysparm_limit') || 10000);
       const out = rows.filter((r) => matches(r, q)).sort(sorter(q)).slice(0, limit);
-      return send(res, 200, { result: out.map((r) => pick(r, fields)) });
+      return send(res, 200, { result: out.map(out1) });
     }
     if (url.pathname === '/sys.scripts.do') {
       if (req.method === 'GET') {

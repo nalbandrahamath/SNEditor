@@ -9,6 +9,7 @@ const settings = require('./lib/settings');
 const { AgentSession, describeError, MODEL } = require('./lib/agent');
 const { reviewScript, Anthropic } = require('./lib/advisor-ai');
 const templates = require('./lib/templates');
+const filetypes = require('./lib/filetypes');
 const sync = require('./lib/sync');
 const monitor = require('./lib/monitor');
 const updaterLib = require('./lib/updater');
@@ -127,7 +128,26 @@ handle('sn:create', async (table, opts) => {
   try { rec.updateSet = await c.lastUpdateFor(table, rec.sys_id); } catch { /* optional */ }
   return rec;
 });
-handle('sn:templates', () => ({ form: templates.FORM, clientTypes: templates.CLIENT_TYPES, when: templates.WHEN }));
+handle('sn:templates', () => ({ form: templates.FORM, clientTypes: templates.CLIENT_TYPES, when: templates.WHEN, operations: templates.OPERATIONS, propTypes: templates.PROP_TYPES }));
+
+// ---- Studio ----
+handle('meta:filetypes', () => filetypes.CATEGORIES);
+handle('sn:apps', async () => {
+  const c = requireClient();
+  const [apps, pref, companyCode] = await Promise.all([c.listScopes(), c.currentAppPref().catch(() => null), c.companyCode()]);
+  return { apps, current: pref?.value || 'global', companyCode };
+});
+handle('sn:setApp', (id) => requireClient().setCurrentApp(id));
+handle('sn:createApp', (o) => requireClient().createApp(o || {}));
+handle('sn:appFiles', (scope) => requireClient().appFiles(scope));
+handle('sn:schema', (table) => requireClient().tableSchema(table));
+handle('sn:record', (table, sysId) => requireClient().getFullRecord(table, sysId));
+handle('sn:saveFields', async (table, sysId, values, expected, force) => {
+  const c = requireClient();
+  const r = await c.saveFields(table, sysId, values, expected, force);
+  if (r.ok) { try { r.updateSet = await c.lastUpdateFor(table, sysId); } catch { /* no read access to sys_update_xml */ } }
+  return r;
+});
 
 // ---- Developer tools ----
 handle('sn:logs', (opts) => requireClient().listLogs(opts));
@@ -264,9 +284,10 @@ function buildMenu() {
       { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' },
     ] }] : []),
     { label: 'File', submenu: [
-      cmd('New Record…', 'CmdOrCtrl+N', 'newRecord'),
+      cmd('Create Application File…', 'CmdOrCtrl+N', 'newRecord'),
+      cmd('Switch Application…', 'CmdOrCtrl+Shift+O', 'switchApp'),
       cmd('Save', 'CmdOrCtrl+S', 'save'),
-      cmd('Go to Record…', 'CmdOrCtrl+P', 'quickopen'),
+      cmd('Go to File…', 'CmdOrCtrl+P', 'quickopen'),
       cmd('Close Tab', 'CmdOrCtrl+W', 'close'),
       { type: 'separator' },
       { role: 'close', accelerator: 'CmdOrCtrl+Shift+W' },
