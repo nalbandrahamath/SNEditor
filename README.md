@@ -188,6 +188,29 @@ The **SDK** view (**⇧⌘K**) works with [ServiceNow SDK](https://docs.servicen
 
 The dashboard only reads. Most of it needs the `admin` role. Any section the user can't read shows *Not available* with the reason, and the rest still loads. The thresholds are in `lib/monitor.js` (`LIMITS`). Ask the assistant *"Why is it slow?"* and it reads the same snapshot (`check_instance_health`), explains the numbers and suggests what to fix first.
 
+### Best-practice health scan
+
+**Health scan** (**⇧⌘U**, or **Best-practice scan** on the Health dashboard) scores the connected instance against ServiceNow platform best practices. It gives an overall score out of 100 and a score for each of five areas, and runs 34 read-only checks:
+
+| Area | What it checks |
+|---|---|
+| Performance | <ul><li>Average and 95th-percentile response time</li><li>Slow SQL patterns</li><li>Query business rules</li><li>`current.update()` in business rules</li><li>Synchronous client calls (`getXMLWait`, client GlideRecord, `getReference` without a callback)</li><li>`gs.sleep()`</li></ul> |
+| Security | <ul><li>Hardening properties: CSRF, script sandbox, blank passwords, default-deny, MIME validation, HTML escaping, HttpOnly cookies, session timeout</li><li>Number of admins</li><li>Scripted REST without authentication</li><li>Public script includes</li><li>`eval()`</li></ul> |
+| Code quality | <ul><li>`getRowCount()`</li><li>DOM manipulation in client scripts</li><li>`gs.log()`</li><li>Hard-coded instance URLs</li></ul> |
+| Upgradeability | <ul><li>Unreviewed skipped upgrade records</li><li>Changes captured in the Default update set</li><li>Stale update sets</li><li>New global-scope code</li></ul> |
+| Operations | <ul><li>Log errors</li><li>Late scheduled jobs</li><li>Event backlog</li><li>Failed emails and flows</li><li>MID servers down</li><li>Offline nodes</li></ul> |
+
+- **Scoring:** each check is weighted by severity (critical 10, high 6, medium 3, low 1). A pass earns the full weight, a warning half and a failure nothing. Checks that can't run, for example because the user can't read the table, show as *Not checked* and are left out of the score. 85 or more is *Healthy*, 60–84 *Needs attention*, and below 60 *At risk*.
+- **Dashboard:**
+  - the score and the counts of failed, warning and passed checks;
+  - the score over earlier scans;
+  - a bar per area, which you can click to filter;
+  - every finding with its recommendation. Example records for script findings open in the editor with one click. Each finding has **Open on instance** and **Ask assistant to fix**.
+- **Executive summary:** Claude turns the results into a short write-up with the overall posture, top risks, a 30/60/90-day remediation plan and quick wins.
+- **Reports:** export as a web page, a PDF (both print-ready and including the summary and trend) or a CSV of every check for tickets and spreadsheets. Scans and exports are recorded in the audit log, and results are kept per instance in the app's data folder.
+- **Assistant:** ask *"How healthy is our instance?"* and it runs the same scan (`run_health_scan`), then explains and offers to fix what it found.
+- **Changing the checks:** they're defined in `lib/scan.js`; add or tune them there.
+
 ## Assistant setup
 
 The assistant needs Claude API access (billed to your Anthropic Console account, separately from a claude.ai plan). Use either:
@@ -218,6 +241,7 @@ The model is `claude-opus-5-5` with adaptive thinking at `high` effort, set in `
 | `lib/sdk.js`, `src/sdk.js` | ServiceNow SDK projects: files, now-sdk commands, the SDK view |
 | `lib/policy.js`, `lib/audit.js`, `src/enterprise.js` | Organization policy, environment protection, audit log |
 | `lib/complete.js`, `src/ai-editor.js` | Inline AI completions and right-click AI actions |
+| `lib/scan.js`, `lib/scan-report.js`, `src/scan.js` | Best-practice health scan: checks and scoring, HTML/PDF/CSV report, dashboard |
 | `src/devtools.js` | Logs, Changes view (update sets, folder sync), New record, History & compare, API explorer |
 | `build/icon.png`, `scripts/make-icon.js` | App icon and the script that draws it |
 | `scripts/adhoc-sign.js` | Packaging hook: ad-hoc signs unsigned macOS builds |

@@ -142,7 +142,8 @@ function header(d) {
       d.overall === 'good' ? 'All checks healthy' : `${STATUS[d.overall].label}: ${worst.join(', ')}`)),
     el('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Time window' }, ...WINDOWS.map(([m, label]) =>
       el('button', { class: m === health.minutes ? 'on' : '', role: 'radio', 'aria-checked': String(m === health.minutes),
-        onclick: () => { if (m === health.minutes) return; health.minutes = m; localStorage.setItem('healthWindow', m); health.gen++; health.busy = false; health.data = null; refreshHealth(); } }, label))));
+        onclick: () => { if (m === health.minutes) return; health.minutes = m; localStorage.setItem('healthWindow', m); health.gen++; health.busy = false; health.data = null; refreshHealth(); } }, label))),
+    el('button', { class: 'soft', title: 'Score the instance against platform best practices (⇧⌘U)', onclick: () => commands.scan() }, icon('checklist'), ' Best-practice scan'));
 }
 
 function tile(c) {

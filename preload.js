@@ -73,6 +73,13 @@ contextBridge.exposeInMainWorld('sn', {
   },
   reviewScript: (payload) => call('advisor:review', payload),
   complete: (payload) => call('ai:complete', payload),
+  scan: {
+    run: () => call('scan:run'),
+    last: () => call('scan:last'),
+    summary: () => call('scan:summary'),
+    export: (format) => call('scan:export', format),
+    onProgress: (fn) => ipcRenderer.on('scan:progress', (_e, d) => fn(d)),
+  },
   setInline: (on) => call('agent:setInline', on),
   env: {
     state: () => call('env:state'),

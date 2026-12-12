@@ -17,6 +17,8 @@ const sdk = require('./lib/sdk');
 const policy = require('./lib/policy');
 const audit = require('./lib/audit');
 const { complete: aiComplete } = require('./lib/complete');
+const scan = require('./lib/scan');
+const scanReport = require('./lib/scan-report');
 let updater = null;
 
 // Serve the UI and Monaco from app://local so Monaco's web workers load from the same origin.
@@ -301,6 +303,87 @@ handle('sn:openInBrowser', (table, sysId) => {
   shell.openExternal(sysId ? `${c.base}/${table}.do?sys_id=${sysId}` : `${c.base}/${table}_list.do`);
   return true;
 });
+// ---- Best-practice health scan ----
+// Results are kept per instance: the latest full scan (with its AI summary) and a score history for the trend.
+const scanFile = (instance) => path.join(app.getPath('userData'), 'scans', `${new URL(instance).host.replace(/[^\w.-]/g, '_')}.json`);
+const scanStore = (instance) => { try { return JSON.parse(fs.readFileSync(scanFile(instance), 'utf8')); } catch { return { history: [] }; } };
+function scanSave(instance, st) {
+  fs.mkdirSync(path.dirname(scanFile(instance)), { recursive: true });
+  fs.writeFileSync(scanFile(instance), JSON.stringify(st), { mode: 0o600 });
+}
+async function runScan() {
+  const c = requireClient();
+  const result = await scan.run(c, { onProgress: (done, total) => win?.webContents.send('scan:progress', { done, total }) });
+  const st = scanStore(c.base);
+  st.last = result; st.summary = '';
+  st.history = [...(st.history || []), { at: result.at, score: result.score, counts: result.counts, categories: Object.fromEntries(result.categories.map((x) => [x.id, x.score])) }].slice(-50);
+  scanSave(c.base, st);
+  audit.log({ action: 'health-scan', instance: c.base, user: c.username, score: result.score, failed: result.counts.fail });
+  return result;
+}
+handle('scan:run', async () => {
+  const result = await runScan();
+  return { scan: result, history: scanStore(result.instance).history, summary: '' };
+});
+handle('scan:last', () => {
+  const c = requireClient();
+  const st = scanStore(c.base);
+  return { scan: st.last || null, history: st.history || [], summary: st.summary || '' };
+});
+let scanAi = null;
+handle('scan:summary', async () => {
+  requireAi();
+  const c = requireClient();
+  const st = scanStore(c.base);
+  if (!st.last) throw new Error('Run a scan first');
+  scanAi ||= new Anthropic({ ...(settings.apiKey() ? { apiKey: settings.apiKey() } : {}), fetch: netFetch });
+  const prev = (st.history || []).slice(-6, -1).map((h) => ({ at: h.at, score: h.score }));
+  try {
+    const res = await scanAi.messages.create({
+      model: MODEL,
+      max_tokens: 8000,
+      thinking: { type: 'adaptive' },
+      output_config: { effort: 'medium' },
+      system: 'You are a senior ServiceNow platform architect writing the executive summary of a best-practice health scan for the platform owner and the development team. Base every statement on the scan data you are given; do not invent numbers, records or findings. Some checks are marked not available (no access or no data): say what that means for confidence, briefly. Write in plain, direct English in Markdown with these sections: "## Overall posture" (2–4 sentences, with the score and grade and the trend if previous scores are given), "## Top risks" (up to 5 bullets, most severe first, each naming the finding and why it matters for this instance), "## Remediation plan" with "### Next 30 days", "### 30–90 days" and "### Ongoing" (concrete actions; name the records given as examples where useful), and "## Quick wins" (up to 4 bullets of low-effort fixes). Keep it under 450 words.',
+      messages: [{ role: 'user', content: `Scan results (JSON):\n${JSON.stringify(scan.brief(st.last))}\n\nPrevious scores: ${JSON.stringify(prev)}` }],
+    });
+    const text = res.content.filter((b) => b.type === 'text').map((b) => b.text).join('').trim();
+    st.summary = text;
+    scanSave(c.base, st);
+    return text;
+  } catch (err) { throw new Error(describeError(err)); }
+});
+handle('scan:export', async (format) => {
+  const c = requireClient();
+  const st = scanStore(c.base);
+  if (!st.last) throw new Error('Run a scan first');
+  const fmt = ['html', 'pdf', 'csv'].includes(format) ? format : 'html';
+  const host = new URL(c.base).host.split('.')[0];
+  const r = await dialog.showSaveDialog(win, {
+    title: 'Save health scan report', defaultPath: `health-scan-${host}-${st.last.at.slice(0, 10)}.${fmt}`,
+    filters: [{ name: { html: 'Web page', pdf: 'PDF', csv: 'CSV (spreadsheet)' }[fmt], extensions: [fmt] }],
+  });
+  if (r.canceled || !r.filePath) return null;
+  if (fmt === 'csv') fs.writeFileSync(r.filePath, scanReport.csv(st.last));
+  else {
+    const page = scanReport.html(st.last, { history: st.history || [], summary: st.summary || '' });
+    if (fmt === 'html') fs.writeFileSync(r.filePath, page);
+    else {
+      // Render the same page off-screen (scripts off) and print it.
+      const pdfWin = new BrowserWindow({ show: false, webPreferences: { javascript: false, sandbox: true, contextIsolation: true } });
+      pdfWin.webContents.on('will-navigate', (e) => e.preventDefault());
+      try {
+        await pdfWin.loadURL(`data:text/html;charset=utf-8;base64,${Buffer.from(page).toString('base64')}`);
+        const pdf = await pdfWin.webContents.printToPDF({ printBackground: true, pageSize: 'A4', margins: { marginType: 'default' } });
+        fs.writeFileSync(r.filePath, pdf);
+      } finally { pdfWin.destroy(); }
+    }
+  }
+  audit.log({ action: 'health-scan-export', instance: c.base, user: c.username, format: fmt, file: r.filePath });
+  shell.showItemInFolder(r.filePath);
+  return r.filePath;
+});
+
 // ---- ServiceNow SDK (Fluent) projects ----
 // Projects are chosen in a native dialog and remembered; the window can only reopen remembered ones.
 const sdkFile = () => path.join(app.getPath('userData'), 'sdk.json');
@@ -440,6 +523,7 @@ function getAgent() {
       audit: (action, extra) => record(client, action, { via: 'assistant', ...extra }),
       policy: () => policy.load(),
       sdk: sdkAdapter,
+      scan: { run: runScan, brief: scan.brief },
       apiKey: settings.apiKey(),
       netFetch,
       instances: { list: () => profiles.list(), client: (id) => new ServiceNowClient(profiles.credentials(id)) },
@@ -543,6 +627,7 @@ function buildMenu() {
       cmd('Changes (Update Sets & Sync)', 'CmdOrCtrl+Shift+G', 'changes'),
       cmd('System Log', 'CmdOrCtrl+Shift+Y', 'logs'),
       cmd('Instance Health', 'CmdOrCtrl+Shift+M', 'health'),
+      cmd('Best-Practice Health Scan', 'CmdOrCtrl+Shift+U', 'scan'),
       cmd('History & Compare', 'CmdOrCtrl+Shift+H', 'history'),
       cmd('ServiceNow SDK', 'CmdOrCtrl+Shift+K', 'sdk'),
       cmd('Audit Log', 'CmdOrCtrl+Shift+L', 'audit'),

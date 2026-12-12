@@ -322,6 +322,7 @@ sn.agent.onEvent((ev) => {
     case 'refresh':
       if (ev.what === 'update_sets' && typeof loadUpdateSets === 'function') loadUpdateSets();
       if (ev.what === 'sdk_files' && typeof sdkRefreshFiles === 'function') sdkRefreshFiles();
+      if (ev.what === 'scan' && typeof scanReload === 'function') scanReload();
       break;
     case 'script_output':
       appendOutput(`Assistant ran a background script (${(ev.ms / 1000).toFixed(1)}s)`, ev.output);

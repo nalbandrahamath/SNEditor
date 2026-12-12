@@ -187,6 +187,21 @@ for (let i = 0; i < 1400; i++) addTransaction(Math.pow(Math.random(), 1.6) * 144
 setInterval(() => { addTransaction(0); if (db.syslog_transaction.length > 6000) db.syslog_transaction.splice(0, 500); }, 2000).unref();
 db.sys_properties = [{ name: 'glide.buildtag', value: 'glide-zurich-07-01-2025__patch2-11-20-2025', sys_scope: 'global' }, { name: 'instance_name', value: 'mockdev', sys_scope: 'global' },
   { name: 'glide.appcreator.company.code', value: 'acme', sys_scope: 'global' }, ...db.sys_properties_seed.map((r) => ({ sys_id: id(), sys_created_on: now(-3600), sys_updated_on: now(-3600), sys_updated_by: 'admin', ...r }))];
+// Data for the best-practice health scan: a mix of passing, failing and missing hardening settings.
+db.sys_properties.push(
+  ...[['glide.security.use_csrf_token', 'true'], ['glide.script.use.sandbox', 'true'], ['glide.login.no_blank_password', 'true'], ['glide.sm.default_mode', 'allow'],
+    ['glide.ui.escape_text', 'true'], ['glide.cookies.http_only', 'true'], ['glide.ui.session_timeout', '120']].map(([name, value]) => ({ sys_id: id(), name, value, sys_scope: 'global' })));
+db.sys_script.push(
+  { sys_id: id(), name: 'Recalculate risk score', collection: 'change_request', when: 'after', active: 'true', advanced: 'true', sys_scope: 'global', sys_created_on: now(-86400 * 3), script: "(function executeRule(current, previous) {\n\tvar gr = new GlideRecord('task_ci');\n\tgr.addQuery('task', current.sys_id);\n\tgr.query();\n\tcurrent.u_ci_count = gr.getRowCount();\n\tcurrent.update();\n})(current, previous);\n" },
+  { sys_id: id(), name: 'Hide closed tasks', collection: 'task', when: 'before', action_query: 'true', active: 'true', advanced: 'true', sys_scope: 'global', script: "(function executeRule(current, previous) {\n\tif (!gs.hasRole('itil')) current.addQuery('active', true);\n})(current, previous);\n" });
+db.sys_script_client.push({ sys_id: id(), name: 'Check VIP caller', table: 'incident', type: 'onChange', field_name: 'caller_id', ui_type: '0', active: 'true', sys_scope: 'global', script: "function onChange(control, oldValue, newValue, isLoading) {\n\tvar ga = new GlideAjax('VipUtils');\n\tga.addParam('sysparm_name', 'isVip');\n\tga.getXMLWait();\n\tif (ga.getAnswer() == 'true') gel('incident.caller_id').style.color = 'red';\n}\n" });
+db.sys_user_has_role = Array.from({ length: 14 }, (_, i) => ({ sys_id: id(), user: `u${i}`, role: 'admin', state: 'active' }));
+db.sys_update_set = [
+  { sys_id: id(), name: 'Default', state: 'in progress', sys_updated_on: now(-86400 * 2) },
+  ...Array.from({ length: 6 }, (_, i) => ({ sys_id: id(), name: `STRY00${41 + i} – old work`, state: 'in progress', sys_updated_by: 'dev' + i, sys_updated_on: now(-86400 * (40 + i)) })),
+];
+db.ecc_agent = [{ sys_id: id(), name: 'MID1', status: 'Up' }, { sys_id: id(), name: 'MID-DMZ', status: 'Down' }];
+db.sys_flow_context = Array.from({ length: 3 }, (_, i) => ({ sys_id: id(), name: 'Onboard new hire', state: 'ERROR', sys_created_on: now(-3600 * (i + 1)) }));
 db.sys_cluster_state = [
   { system_id: 'app128045.iad3.service-now.com:mockdev001', status: 'online', node_type: 'Application', schedulers: 'any', most_recent_message: '', sys_updated_on: ago(0.2) },
   { system_id: 'app128046.iad3.service-now.com:mockdev002', status: 'online', node_type: 'Application', schedulers: 'any', most_recent_message: 'Semaphore wait high', sys_updated_on: ago(0.5) },
